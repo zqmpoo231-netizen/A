@@ -28,8 +28,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +45,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,7 +59,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.automation.AutomationState
+import com.example.data.MemoryFact
 import com.example.data.MiraConfig
+import com.example.data.MiraSweetVoice
 import com.example.data.VrmCharacterInfo
 import com.example.overlay.MiraOrbService
 import com.example.ui.theme.ElevatedGlass
@@ -70,12 +76,14 @@ import com.example.ui.theme.VelvetViolet
 @Composable
 fun SettingsScreen(
     config: MiraConfig,
+    memoryFacts: List<MemoryFact>,
     isAccessibilityConnected: Boolean,
     isOrbRunning: Boolean,
     automationState: AutomationState,
     onImportVrmUri: (Uri) -> Unit,
     onSelectCharacter: (VrmCharacterInfo) -> Unit,
     onDeleteCharacter: (String) -> Unit,
+    onSelectSweetVoice: (MiraSweetVoice) -> Unit,
     onUpdateVoiceAndSearch: (
         enableLiveSearch: Boolean,
         enableAutoSpeak: Boolean,
@@ -85,6 +93,11 @@ fun SettingsScreen(
     ) -> Unit,
     onToggleEarpiece: () -> Unit,
     onToggleAutoProximity: (Boolean) -> Unit,
+    onAddManualMemory: (String) -> Unit,
+    onDeleteMemoryFact: (String) -> Unit,
+    onClearAllMemories: () -> Unit,
+    onClearChat: () -> Unit,
+    onRefreshModels: () -> Unit,
     onStartAutomationGoal: (String) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenApiSetup: () -> Unit
@@ -98,8 +111,8 @@ fun SettingsScreen(
     var autoSpeak by remember(config.enableAutoSpeak) { mutableStateOf(config.enableAutoSpeak) }
     var pitch by remember(config.voicePitch) { mutableFloatStateOf(config.voicePitch) }
     var speed by remember(config.voiceSpeed) { mutableFloatStateOf(config.voiceSpeed) }
-    var selectedModel by remember(config.selectedModel) { mutableStateOf(config.selectedModel) }
     var taskDraft by remember { mutableStateOf("") }
+    var memoryDraft by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -115,19 +128,146 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "সেটিংস ও ফিচার",
+                text = "সেটিংস ও মেমোরি",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
 
-            // 1. 3D VRM Characters
+            // 1. Sweet & Cute Voices Only
+            SettingsSectionCard(title = "মিরার মিষ্টি ও কিউট কণ্ঠ (Voices)") {
+                Text(
+                    text = "লাইভ কলের জন্য শুধুমাত্র মিষ্টি ও কিউট মেয়েলি কণ্ঠ বেছে নিন:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                MiraSweetVoice.entries.forEach { voice ->
+                    val selected = config.sweetVoice == voice
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) RoseQuartz.copy(alpha = 0.16f) else ElevatedGlass,
+                        border = BorderStroke(1.dp, if (selected) RoseQuartz else SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectSweetVoice(voice) }
+                            .testTag("sweet_voice_${voice.apiVoiceName.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = if (selected) RoseQuartz else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = voice.displayTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = voice.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Persistent Long-Term Memory Bank
+            SettingsSectionCard(title = "লং-টার্ম মেমোরি (মিরা যা মনে রাখবে)") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(imageVector = Icons.Rounded.Psychology, contentDescription = null, tint = VelvetViolet)
+                    Text(
+                        text = "আপনার কথা, পছন্দ ও আগের আড্ডা মিরা অটোমেটিক মনে রাখে—অ্যাপ বন্ধ করলেও ভুলে না।",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                OutlinedTextField(
+                    value = memoryDraft,
+                    onValueChange = { memoryDraft = it },
+                    label = { Text("নতুন কিছু মনে রাখতে দিন") },
+                    placeholder = { Text("যেমন: আমার জন্মদিন ১২ মে / আমাকে সোনা ডাকবে") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (memoryDraft.isNotBlank()) {
+                                onAddManualMemory(memoryDraft)
+                                memoryDraft = ""
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("মেমোরিতে যোগ করুন")
+                    }
+                    OutlinedButton(
+                        onClick = onClearChat,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("চ্যাট মুছুন")
+                    }
+                }
+
+                if (memoryFacts.isEmpty()) {
+                    Text(
+                        text = "এখনো কোনো আলাদা মেমোরি সেভ হয়নি—কথা বললেই মিরা নিজে থেকেই মনে রাখবে।",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    memoryFacts.take(12).forEach { fact ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElevatedGlass,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "• ${fact.fact}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { onDeleteMemoryFact(fact.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete memory",
+                                        tint = RoseQuartz
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = onClearAllMemories) {
+                        Text("সব মেমোরি পরিষ্কার করুন", color = RoseQuartz)
+                    }
+                }
+            }
+
+            // 3. 3D VRM Characters
             SettingsSectionCard(title = "৩ডি ক্যারেক্টার (.vrm)") {
                 Text(
                     text = "ফোনের Downloads ফোল্ডার থেকে আপনার .vrm ফাইল লোড করে মিরার চেহারা ও ৩ডি অ্যানিমেশন বদলান।",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(8.dp))
 
                 config.allCharacters.forEach { character ->
                     val selected = character.id == config.selectedCharacterId
@@ -169,7 +309,6 @@ fun SettingsScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = { vrmPicker.launch(arrayOf("*/*")) },
                     shape = RoundedCornerShape(14.dp),
@@ -183,8 +322,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Voice, Search & AI Model
-            SettingsSectionCard(title = "ভয়েস, লাইভ সার্চ ও মডেল") {
+            // 4. Voice, Audio Output, Search & Auto-Resolved Models
+            SettingsSectionCard(title = "অডিও, লাইভ সার্চ ও সার্ভার মডেল") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,7 +341,7 @@ fun SettingsScreen(
                         checked = liveSearch,
                         onCheckedChange = {
                             liveSearch = it
-                            onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, selectedModel)
+                            onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, "auto")
                         },
                         modifier = Modifier.testTag("live_search_switch")
                     )
@@ -214,9 +353,9 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Speak + Lip-Sync", style = MaterialTheme.typography.titleMedium)
+                        Text("Auto-Speak (Fallback TTS)", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "উত্তর মুখে বলে শোনাবে এবং ৩ডি লিপ-সিংক চালাবে",
+                            "টেক্সট মেসেজের উত্তরও মুখে শোনাবে",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -225,7 +364,7 @@ fun SettingsScreen(
                         checked = autoSpeak,
                         onCheckedChange = {
                             autoSpeak = it
-                            onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, selectedModel)
+                            onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, "auto")
                         },
                         modifier = Modifier.testTag("auto_speak_switch")
                     )
@@ -271,50 +410,60 @@ fun SettingsScreen(
                     )
                 }
 
-                Text("Voice Pitch: ${"%.2f".format(pitch)}", style = MaterialTheme.typography.labelLarge)
+                Text("Fallback TTS Pitch: ${"%.2f".format(pitch)}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = pitch,
                     onValueChange = { pitch = it },
                     onValueChangeFinished = {
-                        onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, selectedModel)
+                        onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, "auto")
                     },
-                    valueRange = 0.7f..1.4f
+                    valueRange = 0.85f..1.45f
                 )
 
-                Text("Voice Speed: ${"%.2f".format(speed)}", style = MaterialTheme.typography.labelLarge)
+                Text("Fallback TTS Speed: ${"%.2f".format(speed)}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = speed,
                     onValueChange = { speed = it },
                     onValueChangeFinished = {
-                        onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, selectedModel)
+                        onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, "auto")
                     },
-                    valueRange = 0.7f..1.4f
+                    valueRange = 0.8f..1.3f
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ElevatedGlass,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    listOf("gemini-2.5-flash", "gemini-2.5-pro").forEach { modelId ->
-                        val active = selectedModel == modelId
-                        OutlinedButton(
-                            onClick = {
-                                selectedModel = modelId
-                                onUpdateVoiceAndSearch(liveSearch, autoSpeak, pitch, speed, selectedModel)
-                            },
-                            border = BorderStroke(1.dp, if (active) LuminousCyan else SubtleBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (modelId.contains("flash")) "Flash (Fast)" else "Pro (Deep)",
-                                color = if (active) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Auto-Detected Models",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = LuminousCyan
+                            )
+                            Text(
+                                text = "Chat: ${config.resolvedChatModel.ifBlank { "Auto" }} • Live: ${config.resolvedLiveModel.ifBlank { "Auto" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = onRefreshModels) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh available models",
+                                tint = LuminousCyan
                             )
                         }
                     }
                 }
             }
 
-            // 3. Phone Automation & Floating Orb
+            // 5. Phone Automation & Floating Orb
             SettingsSectionCard(title = "ফোন অটোমেশন ও ফ্লোটিং অরব") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -426,7 +575,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. API Key Card
+            // 6. API Key Card
             SettingsSectionCard(title = "Gemini API Key") {
                 val masked = if (config.apiKey.length > 10) {
                     "${config.apiKey.take(6)}••••••••${config.apiKey.takeLast(4)}"

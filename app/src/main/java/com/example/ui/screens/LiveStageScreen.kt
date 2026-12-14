@@ -42,6 +42,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -57,6 +59,8 @@ import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.ai.LiveCallStatus
 import com.example.automation.AutomationState
 import com.example.avatar.VrmStageWebView
 import com.example.data.AvatarExpression
@@ -98,6 +103,7 @@ import com.example.data.MiraMode
 import com.example.overlay.MiraOrbService
 import com.example.ui.components.CameraPreviewBox
 import com.example.ui.theme.ElevatedGlass
+import com.example.ui.theme.ErrorCoral
 import com.example.ui.theme.LuminousCyan
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianNight
@@ -106,6 +112,7 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.VelvetViolet
 import com.example.ui.theme.WarningAmber
+import kotlinx.coroutines.delay
 import java.io.File
 
 @Composable
@@ -116,8 +123,13 @@ fun LiveStageScreen(
     currentPose: AvatarPose,
     currentExpression: AvatarExpression,
     vrmStatus: String,
+    isLiveCallActive: Boolean,
+    callStatus: LiveCallStatus,
+    isMicMuted: Boolean,
+    liveCaption: String,
     isListening: Boolean,
     isSpeaking: Boolean,
+    speechIntensity: Float,
     isThinking: Boolean,
     partialTranscript: String,
     micLevel: Float,
@@ -129,10 +141,13 @@ fun LiveStageScreen(
     onVrmStatusChanged: (String, String) -> Unit,
     onSelectPose: (AvatarPose) -> Unit,
     onSendMessage: (String, Bitmap?) -> Unit,
-    onToggleVoice: ((() -> Bitmap?)?) -> Unit,
+    onToggleLiveCall: ((() -> Bitmap?)?) -> Unit,
+    onToggleCallMute: () -> Unit,
     onStopSpeaking: () -> Unit,
     onToggleEarpiece: () -> Unit,
     onToggleCamera: (Boolean) -> Unit,
+    onRegisterCameraProvider: ((() -> Bitmap?)?) -> Unit,
+    onSendLiveCameraFrame: () -> Unit,
     onImportVrmUri: (Uri) -> Unit,
     onStopAutomation: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -153,13 +168,21 @@ fun LiveStageScreen(
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) onToggleVoice(snapshotProvider)
+        if (granted) onToggleLiveCall(snapshotProvider)
     }
 
     val camPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         onToggleCamera(granted)
+    }
+
+    // Stream periodic camera vision frames during an active Live Call
+    LaunchedEffect(isLiveCallActive, cameraVisionEnabled) {
+        while (isLiveCallActive && cameraVisionEnabled) {
+            delay(2400)
+            onSendLiveCameraFrame()
+        }
     }
 
     LaunchedEffect(messages.size) {
@@ -179,7 +202,6 @@ fun LiveStageScreen(
             .fillMaxSize()
             .background(ObsidianNight)
     ) {
-        // Atmospheric cyber-lounge backdrop
         Image(
             painter = painterResource(id = R.drawable.img_mira_stage_bg_1797245086140),
             contentDescription = null,
@@ -196,18 +218,19 @@ fun LiveStageScreen(
                         listOf(
                             ObsidianNight.copy(alpha = 0.55f),
                             Color.Transparent,
-                            ObsidianNight.copy(alpha = 0.85f)
+                            ObsidianNight.copy(alpha = 0.88f)
                         )
                     )
                 )
         )
 
-        // Fullscreen interactive 3D VRM Stage
+        // Fullscreen interactive 3D VRM Stage with amplitude-driven lip-sync
         VrmStageWebView(
             vrmFile = selectedVrmFile,
             pose = currentPose,
             expression = currentExpression,
             isSpeaking = isSpeaking,
+            speechIntensity = speechIntensity,
             onStatusChanged = onVrmStatusChanged,
             modifier = Modifier.fillMaxSize()
         )
@@ -225,7 +248,6 @@ fun LiveStageScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Active Mode Pill
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MidnightSurface.copy(alpha = 0.85f),
@@ -267,7 +289,7 @@ fun LiveStageScreen(
                         ) {
                             Icon(
                                 imageVector = if (isEarpieceActive) Icons.Rounded.Hearing else Icons.Rounded.VolumeUp,
-                                contentDescription = if (isEarpieceActive) "Earpiece Mode Active (Switch to Speaker)" else "Loudspeaker Active (Switch to Earpiece)",
+                                contentDescription = if (isEarpieceActive) "Earpiece Active" else "Loudspeaker Active",
                                 tint = if (isEarpieceActive) SuccessMint else MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -352,7 +374,7 @@ fun LiveStageScreen(
                 }
             }
 
-            // Second row: VRM badge + Live Search badge + optional PiP Camera
+            // Second row: VRM badge + Live Call badge + Earpiece badge + Camera PiP
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -364,12 +386,19 @@ fun LiveStageScreen(
                         color = MidnightSurface.copy(alpha = 0.72f)
                     ) {
                         Text(
-                            text = vrmStatus,
+                            text = if (isLiveCallActive) {
+                                when (callStatus) {
+                                    LiveCallStatus.CONNECTING -> "Connecting..."
+                                    LiveCallStatus.CONNECTED_LIVE -> "Live Call • ${config.sweetVoice.apiVoiceName}"
+                                    else -> "Live Hands-Free"
+                                }
+                            } else vrmStatus,
                             style = MaterialTheme.typography.labelSmall,
-                            color = SuccessMint,
+                            color = if (isLiveCallActive) LuminousCyan else SuccessMint,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
+
                     if (config.enableLiveSearch) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -387,13 +416,14 @@ fun LiveStageScreen(
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = "Live Search",
+                                    text = "Search",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LuminousCyan
                                 )
                             }
                         }
                     }
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MidnightSurface.copy(alpha = 0.72f),
@@ -422,7 +452,10 @@ fun LiveStageScreen(
                 if (cameraVisionEnabled) {
                     CameraPreviewBox(
                         modifier = Modifier.size(width = 104.dp, height = 140.dp),
-                        onPreviewViewReady = { provider -> snapshotProvider = provider }
+                        onPreviewViewReady = { provider ->
+                            snapshotProvider = provider
+                            onRegisterCameraProvider(provider)
+                        }
                     )
                 }
             }
@@ -473,7 +506,6 @@ fun LiveStageScreen(
                 }
             }
 
-            // Status / Error Banner
             AnimatedVisibility(visible = !statusBanner.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -511,7 +543,6 @@ fun LiveStageScreen(
                 .padding(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Live Transcript / Last Mira Reply + Expandable History
             val latestAi = messages.lastOrNull { !it.isUser }
             AnimatedVisibility(visible = showChatHistory && messages.isNotEmpty()) {
                 Surface(
@@ -521,7 +552,7 @@ fun LiveStageScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
-                        .heightIn(max = 220.dp)
+                        .heightIn(max = 210.dp)
                 ) {
                     LazyColumn(
                         state = chatListState,
@@ -550,11 +581,11 @@ fun LiveStageScreen(
                 }
             }
 
-            if (isListening || isThinking || latestAi != null) {
+            if (isLiveCallActive || isListening || isThinking || latestAi != null) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MidnightSurface.copy(alpha = 0.84f),
-                    border = BorderStroke(1.dp, SubtleBorder),
+                    border = BorderStroke(1.dp, if (isLiveCallActive) LuminousCyan.copy(alpha = 0.55f) else SubtleBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
@@ -567,16 +598,19 @@ fun LiveStageScreen(
                         ) {
                             Text(
                                 text = when {
+                                    callStatus == LiveCallStatus.CONNECTING -> "লাইভ কল কানেক্ট হচ্ছে..."
+                                    isMicMuted -> "মাইক মিউট করা আছে"
+                                    isSpeaking -> "মিরা কথা বলছে..."
+                                    isLiveCallActive -> "লাইভ কল চালু — কথা বলো..."
                                     isListening -> "শুনছি... ${partialTranscript.ifBlank { "কথা বলো" }}"
                                     isThinking -> "মিরা ভাবছে..."
-                                    isSpeaking -> "মিরা কথা বলছে..."
                                     else -> "মিরা"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (isListening) LuminousCyan else RoseQuartz
+                                color = if (isLiveCallActive || isListening) LuminousCyan else RoseQuartz
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isSpeaking) {
+                                if (isSpeaking && !isLiveCallActive) {
                                     TextButton(onClick = onStopSpeaking) {
                                         Text("Mute", color = WarningAmber)
                                     }
@@ -595,24 +629,29 @@ fun LiveStageScreen(
                             }
                         }
 
-                        if (!isListening && !isThinking && latestAi != null) {
+                        val displayCaption = when {
+                            isLiveCallActive && liveCaption.isNotBlank() -> liveCaption
+                            !isListening && !isThinking && latestAi != null -> latestAi.text
+                            else -> ""
+                        }
+                        if (displayCaption.isNotBlank()) {
                             Text(
-                                text = latestAi.text,
+                                text = displayCaption,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (latestAi.searchSources.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Sources: ${latestAi.searchSources.joinToString(" | ")}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LuminousCyan,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        }
+                        if (!isLiveCallActive && latestAi != null && latestAi.searchSources.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Sources: ${latestAi.searchSources.joinToString(" | ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuminousCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -654,62 +693,93 @@ fun LiveStageScreen(
                 }
             }
 
-            // Voice Call Orb Mic + Text Input Dock
+            // Live Call Bar (1-Tap Start/End Call + Mute) + Text Input
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+                val pulseTransition = rememberInfiniteTransition(label = "callPulse")
                 val basePulse by pulseTransition.animateFloat(
                     initialValue = 1f,
-                    targetValue = 1.12f,
-                    animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                    targetValue = 1.09f,
+                    animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
                     label = "pulseScale"
                 )
-                val activeScale = if (isListening) (1f + micLevel * 0.25f) else if (isSpeaking) basePulse else 1f
+                val activeScale = if (isLiveCallActive) {
+                    maxOf(basePulse, 1f + micLevel * 0.16f)
+                } else 1f
 
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .scale(activeScale)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                if (isListening) listOf(LuminousCyan, VelvetViolet)
-                                else if (isSpeaking) listOf(RoseQuartz, VelvetViolet)
-                                else listOf(ElevatedGlass, MidnightSurface)
-                            )
-                        )
-                        .clickable {
+                if (!isLiveCallActive) {
+                    Button(
+                        onClick = {
                             val granted = ContextCompat.checkSelfPermission(
                                 context,
                                 Manifest.permission.RECORD_AUDIO
                             ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) onToggleVoice(snapshotProvider)
+                            if (granted) onToggleLiveCall(snapshotProvider)
                             else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                        .testTag("voice_call_mic_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = when {
-                            isListening -> Icons.Rounded.GraphicEq
-                            isSpeaking -> Icons.Rounded.MicOff
-                            else -> Icons.Rounded.Mic
                         },
-                        contentDescription = "Voice Call Mic",
-                        tint = if (isListening || isSpeaking) ObsidianNight else LuminousCyan,
-                        modifier = Modifier.size(26.dp)
-                    )
+                        shape = RoundedCornerShape(26.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SuccessMint,
+                            contentColor = ObsidianNight
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("start_live_call_button")
+                    ) {
+                        Icon(imageVector = Icons.Rounded.Call, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("লাইভ কল", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    // End Call Button (Red) + Mute Toggle
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isMicMuted) WarningAmber.copy(alpha = 0.25f) else MidnightSurface.copy(alpha = 0.9f),
+                        border = BorderStroke(1.dp, if (isMicMuted) WarningAmber else LuminousCyan)
+                    ) {
+                        IconButton(
+                            onClick = onToggleCallMute,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("mute_live_call_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
+                                contentDescription = if (isMicMuted) "Unmute mic" else "Mute mic",
+                                tint = if (isMicMuted) WarningAmber else LuminousCyan
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .scale(activeScale)
+                            .clip(CircleShape)
+                            .background(ErrorCoral)
+                            .clickable { onToggleLiveCall(snapshotProvider) }
+                            .testTag("end_live_call_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CallEnd,
+                            contentDescription = "End Live Call",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
 
                 OutlinedTextField(
                     value = textInput,
                     onValueChange = { textInput = it },
-                    placeholder = { Text("মিরাকে বলুন বা ফোনের কাজ দিন...") },
+                    placeholder = { Text("লিখে বলুন বা কাজ দিন...") },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
                     colors = OutlinedTextFieldDefaults.colors(

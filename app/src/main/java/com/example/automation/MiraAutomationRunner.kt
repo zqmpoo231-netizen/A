@@ -82,7 +82,7 @@ object MiraAutomationRunner {
 
                 val planResult = gemini.planNextDeviceAction(
                     apiKey = apiKey,
-                    model = model,
+                    preferredModel = model,
                     goal = goal,
                     currentPackage = snapshot.packageName,
                     uiDump = snapshot.dump,

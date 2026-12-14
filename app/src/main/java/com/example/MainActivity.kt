@@ -15,7 +15,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -66,11 +65,17 @@ class MainActivity : ComponentActivity() {
                 val isPrefsLoaded by viewModel.isPrefsLoaded.collectAsStateWithLifecycle()
                 val config by viewModel.config.collectAsStateWithLifecycle()
                 val messages by viewModel.messages.collectAsStateWithLifecycle()
+                val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
                 val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
                 val currentExpression by viewModel.currentExpression.collectAsStateWithLifecycle()
                 val vrmStatus by viewModel.vrmStatus.collectAsStateWithLifecycle()
+                val isLiveCallActive by viewModel.isLiveCallActive.collectAsStateWithLifecycle()
+                val callStatus by viewModel.callStatus.collectAsStateWithLifecycle()
+                val isMicMuted by viewModel.isMicMuted.collectAsStateWithLifecycle()
+                val liveCaption by viewModel.liveCaption.collectAsStateWithLifecycle()
                 val isListening by viewModel.isListening.collectAsStateWithLifecycle()
                 val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+                val speechIntensity by viewModel.speechIntensity.collectAsStateWithLifecycle()
                 val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
                 val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
                 val micLevel by viewModel.micLevel.collectAsStateWithLifecycle()
@@ -101,8 +106,8 @@ class MainActivity : ComponentActivity() {
                 )
 
                 LaunchedEffect(startVoiceOnLaunch, config.apiKey) {
-                    if (startVoiceOnLaunch && config.apiKey.isNotBlank()) {
-                        viewModel.startVoiceInput()
+                    if (startVoiceOnLaunch && config.apiKey.isNotBlank() && !isLiveCallActive) {
+                        viewModel.startLiveCall()
                     }
                 }
 
@@ -217,8 +222,13 @@ class MainActivity : ComponentActivity() {
                                 currentPose = currentPose,
                                 currentExpression = currentExpression,
                                 vrmStatus = vrmStatus,
+                                isLiveCallActive = isLiveCallActive,
+                                callStatus = callStatus,
+                                isMicMuted = isMicMuted,
+                                liveCaption = liveCaption,
                                 isListening = isListening,
                                 isSpeaking = isSpeaking,
+                                speechIntensity = speechIntensity,
                                 isThinking = isThinking,
                                 partialTranscript = partialTranscript,
                                 micLevel = micLevel,
@@ -230,10 +240,13 @@ class MainActivity : ComponentActivity() {
                                 onVrmStatusChanged = viewModel::onVrmStatusChanged,
                                 onSelectPose = viewModel::setPose,
                                 onSendMessage = viewModel::sendMessage,
-                                onToggleVoice = viewModel::startVoiceInput,
+                                onToggleLiveCall = viewModel::toggleLiveCall,
+                                onToggleCallMute = viewModel::toggleCallMute,
                                 onStopSpeaking = { viewModel.voiceManager.stopSpeaking() },
                                 onToggleEarpiece = viewModel::toggleEarpieceMode,
                                 onToggleCamera = viewModel::setCameraVision,
+                                onRegisterCameraProvider = viewModel::registerCameraSnapshotProvider,
+                                onSendLiveCameraFrame = viewModel::pushLiveCameraFrameIfReady,
                                 onImportVrmUri = viewModel::importVrmUri,
                                 onStopAutomation = viewModel::stopAutomationTask,
                                 onDismissBanner = viewModel::clearBanner,
@@ -258,15 +271,22 @@ class MainActivity : ComponentActivity() {
                         composable(MiraRoutes.SETTINGS) {
                             SettingsScreen(
                                 config = config,
+                                memoryFacts = memoryFacts,
                                 isAccessibilityConnected = isAccessibilityConnected,
                                 isOrbRunning = isOrbRunning,
                                 automationState = automationState,
                                 onImportVrmUri = viewModel::importVrmUri,
                                 onSelectCharacter = viewModel::selectCharacter,
                                 onDeleteCharacter = viewModel::deleteCharacter,
+                                onSelectSweetVoice = viewModel::setSweetVoice,
                                 onUpdateVoiceAndSearch = viewModel::updateVoiceAndSearchSettings,
                                 onToggleEarpiece = viewModel::toggleEarpieceMode,
                                 onToggleAutoProximity = viewModel::setAutoEarpieceOnProximity,
+                                onAddManualMemory = viewModel::addManualMemory,
+                                onDeleteMemoryFact = viewModel::deleteMemoryFact,
+                                onClearAllMemories = viewModel::clearAllMemories,
+                                onClearChat = viewModel::clearChat,
+                                onRefreshModels = viewModel::refreshAvailableModels,
                                 onStartAutomationGoal = viewModel::startAutomationTask,
                                 onOpenPermissions = {
                                     navController.navigate(MiraRoutes.PERMISSIONS)
@@ -284,8 +304,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(MiraOrbService.EXTRA_START_VOICE, false)) {
-            viewModel.startVoiceInput()
+        if (intent.getBooleanExtra(MiraOrbService.EXTRA_START_VOICE, false) && !viewModel.isLiveCallActive.value) {
+            viewModel.startLiveCall()
         }
     }
 }

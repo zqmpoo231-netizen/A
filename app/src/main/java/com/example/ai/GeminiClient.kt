@@ -5,6 +5,7 @@ import android.util.Base64
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
 import com.example.data.ChatMessage
+import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.SystemPrompts
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +23,10 @@ data class GeminiChatResult(
     val cleanReply: String,
     val pose: AvatarPose?,
     val expression: AvatarExpression?,
+    val rememberFacts: List<String>,
     val automationGoal: String?,
-    val searchSources: List<String>
+    val searchSources: List<String>,
+    val usedModel: String
 )
 
 data class DeviceActionPlan(
@@ -33,6 +36,11 @@ data class DeviceActionPlan(
     val y: Int,
     val text: String,
     val narration: String
+)
+
+data class DiscoveredModels(
+    val chatModels: List<String>,
+    val liveModels: List<String>
 )
 
 class GeminiClient {
@@ -45,99 +53,166 @@ class GeminiClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun validateApiKey(apiKey: String): Result<Boolean> = withContext(Dispatchers.IO) {
-        val trimmed = apiKey.trim()
-        if (trimmed.length < 20) {
-            return@withContext Result.failure(IllegalArgumentException("API Key looks too short."))
-        }
-        runCatching {
-            val request = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models?key=$trimmed")
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val body = response.body?.string().orEmpty()
-                    val msg = extractErrorMessage(body) ?: "HTTP ${response.code}"
-                    error("Invalid API Key: $msg")
+    @Volatile
+    private var cachedKey: String = ""
+
+    @Volatile
+    private var cachedModels: DiscoveredModels? = null
+
+    suspend fun discoverModels(apiKey: String, forceRefresh: Boolean = false): Result<DiscoveredModels> =
+        withContext(Dispatchers.IO) {
+            val trimmed = apiKey.trim()
+            if (trimmed.length < 20) {
+                return@withContext Result.failure(IllegalArgumentException("API Key সঠিক নয় বা খুব ছোট।"))
+            }
+            if (!forceRefresh && cachedKey == trimmed && cachedModels != null) {
+                return@withContext Result.success(cachedModels!!)
+            }
+
+            runCatching {
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models?key=$trimmed&pageSize=100")
+                    .get()
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val msg = extractErrorMessage(raw) ?: "HTTP ${response.code}"
+                        error("API Key / Server Error: $msg")
+                    }
+
+                    val root = JSONObject(raw)
+                    val arr = root.optJSONArray("models") ?: JSONArray()
+                    val chatList = mutableListOf<String>()
+                    val liveList = mutableListOf<String>()
+
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val fullName = m.optString("name", "")
+                        val id = fullName.removePrefix("models/")
+                        if (id.isBlank()) continue
+                        val methodsArr = m.optJSONArray("supportedGenerationMethods") ?: JSONArray()
+                        val methods = buildSet {
+                            for (j in 0 until methodsArr.length()) {
+                                add(methodsArr.getString(j))
+                            }
+                        }
+
+                        if ("bidiGenerateContent" in methods && !id.contains("translate", ignoreCase = true)) {
+                            liveList.add(id)
+                        }
+                        if ("generateContent" in methods &&
+                            !id.contains("embedding", ignoreCase = true) &&
+                            !id.contains("imagen", ignoreCase = true) &&
+                            !id.contains("veo", ignoreCase = true) &&
+                            !id.contains("tts", ignoreCase = true) &&
+                            !id.contains("-live", ignoreCase = true)
+                        ) {
+                            chatList.add(id)
+                        }
+                    }
+
+                    val sortedChat = chatList.sortedBy { chatModelRank(it) }
+                    val sortedLive = liveList.sortedBy { liveModelRank(it) }
+                    val discovered = DiscoveredModels(sortedChat, sortedLive)
+                    cachedKey = trimmed
+                    cachedModels = discovered
+                    discovered
                 }
-                true
             }
         }
+
+    suspend fun validateApiKey(apiKey: String): Result<DiscoveredModels> {
+        return discoverModels(apiKey, forceRefresh = true)
     }
 
     suspend fun chatWithMira(
         config: MiraConfig,
         history: List<ChatMessage>,
+        memories: List<MemoryFact>,
         userMessage: String,
-        cameraSnapshot: Bitmap? = null
+        cameraSnapshot: Bitmap? = null,
+        onModelsResolved: (chatModel: String, liveModel: String) -> Unit = { _, _ -> }
     ): Result<GeminiChatResult> = withContext(Dispatchers.IO) {
         runCatching {
             val key = config.apiKey.trim()
-            if (key.isBlank()) error("Gemini API Key is missing.")
+            if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
 
-            val contents = JSONArray()
-            history.takeLast(14).forEach { msg ->
-                contents.put(
-                    JSONObject().apply {
-                        put("role", if (msg.isUser) "user" else "model")
-                        put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
-                    }
+            val discovered = discoverModels(key).getOrNull()
+            if (discovered != null) {
+                onModelsResolved(
+                    discovered.chatModels.firstOrNull().orEmpty(),
+                    discovered.liveModels.firstOrNull().orEmpty()
                 )
             }
 
-            val currentParts = JSONArray()
-            if (cameraSnapshot != null) {
-                currentParts.put(
-                    JSONObject().apply {
-                        put("inline_data", JSONObject().apply {
-                            put("mime_type", "image/jpeg")
-                            put("data", bitmapToBase64(cameraSnapshot))
-                        })
-                    }
-                )
-            }
-            currentParts.put(JSONObject().put("text", userMessage))
-            contents.put(
-                JSONObject().apply {
-                    put("role", "user")
-                    put("parts", currentParts)
-                }
+            val candidates = buildChatModelCandidates(config, discovered)
+            val contents = buildContentsArray(history, userMessage, cameraSnapshot)
+            val systemPrompt = SystemPrompts.buildConversationSystemPrompt(
+                config = config,
+                longTermMemories = memories,
+                isLiveVoiceCall = false
             )
 
-            val payload = JSONObject().apply {
-                put("system_instruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", SystemPrompts.buildConversationSystemPrompt(config))))
-                })
-                put("contents", contents)
-                if (config.enableLiveSearch) {
-                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            var lastError: Throwable? = null
+            for (modelId in candidates) {
+                // First try with google_search if enabled
+                val attempt = executeChatCall(
+                    key = key,
+                    modelId = modelId,
+                    systemPrompt = systemPrompt,
+                    contents = contents,
+                    useSearch = config.enableLiveSearch
+                )
+                if (attempt.isSuccess) {
+                    return@runCatching attempt.getOrThrow()
                 }
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.85)
-                    put("maxOutputTokens", 900)
-                })
+                val err = attempt.exceptionOrNull()
+                lastError = err
+
+                // If search tool caused a 400 error on this model, retry same model without google_search
+                val msg = err?.message.orEmpty().lowercase()
+                if (config.enableLiveSearch && (msg.contains("tool") || msg.contains("search") || msg.contains("grounding"))) {
+                    val noSearchAttempt = executeChatCall(
+                        key = key,
+                        modelId = modelId,
+                        systemPrompt = systemPrompt,
+                        contents = contents,
+                        useSearch = false
+                    )
+                    if (noSearchAttempt.isSuccess) {
+                        return@runCatching noSearchAttempt.getOrThrow()
+                    }
+                    lastError = noSearchAttempt.exceptionOrNull()
+                }
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/${config.selectedModel}:generateContent?key=$key"
-            val request = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    error(extractErrorMessage(rawBody) ?: "Gemini API Error (${response.code})")
+            // Force refresh model list once in case cached model list is stale
+            val refreshed = discoverModels(key, forceRefresh = true).getOrNull()
+            val freshTop = refreshed?.chatModels?.firstOrNull { it !in candidates }
+            if (freshTop != null) {
+                val retry = executeChatCall(
+                    key = key,
+                    modelId = freshTop,
+                    systemPrompt = systemPrompt,
+                    contents = contents,
+                    useSearch = false
+                )
+                if (retry.isSuccess) {
+                    onModelsResolved(freshTop, refreshed.liveModels.firstOrNull().orEmpty())
+                    return@runCatching retry.getOrThrow()
                 }
-                parseChatResponse(rawBody)
+                lastError = retry.exceptionOrNull()
             }
+
+            throw lastError ?: IllegalStateException("Gemini সার্ভারের সাথে সংযোগ করা যায়নি।")
         }
     }
 
     suspend fun planNextDeviceAction(
         apiKey: String,
-        model: String,
+        preferredModel: String,
         goal: String,
         currentPackage: String,
         uiDump: String,
@@ -147,7 +222,15 @@ class GeminiClient {
     ): Result<DeviceActionPlan> = withContext(Dispatchers.IO) {
         runCatching {
             val key = apiKey.trim()
-            if (key.isBlank()) error("Gemini API Key is missing.")
+            if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
+
+            val discovered = discoverModels(key).getOrNull()
+            val modelId = listOf(
+                preferredModel.takeIf { it.isNotBlank() && it != "auto" },
+                discovered?.chatModels?.firstOrNull(),
+                "gemini-2.5-flash",
+                "gemini-2.0-flash"
+            ).firstNotNullOf { it }
 
             val promptText = buildString {
                 appendLine("USER GOAL: $goal")
@@ -191,7 +274,7 @@ class GeminiClient {
                 })
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
             val request = Request.Builder()
                 .url(url)
                 .post(payload.toString().toRequestBody(jsonMediaType))
@@ -221,15 +304,139 @@ class GeminiClient {
         }
     }
 
-    private fun parseChatResponse(rawBody: String): GeminiChatResult {
+    private fun buildChatModelCandidates(config: MiraConfig, discovered: DiscoveredModels?): List<String> {
+        val list = mutableListOf<String>()
+        if (config.selectedModel.isNotBlank() && config.selectedModel != "auto") {
+            list.add(config.selectedModel)
+        }
+        if (config.resolvedChatModel.isNotBlank()) {
+            list.add(config.resolvedChatModel)
+        }
+        discovered?.chatModels?.take(4)?.let { list.addAll(it) }
+        list.addAll(
+            listOf(
+                "gemini-4-hydrogen",
+                "gemini-3.8-flash",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash"
+            )
+        )
+        return list.distinct()
+    }
+
+    private fun buildContentsArray(
+        history: List<ChatMessage>,
+        userMessage: String,
+        cameraSnapshot: Bitmap?
+    ): JSONArray {
+        val contents = JSONArray()
+        history.takeLast(18).forEach { msg ->
+            contents.put(
+                JSONObject().apply {
+                    put("role", if (msg.isUser) "user" else "model")
+                    put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                }
+            )
+        }
+
+        val currentParts = JSONArray()
+        if (cameraSnapshot != null) {
+            currentParts.put(
+                JSONObject().apply {
+                    put("inline_data", JSONObject().apply {
+                        put("mime_type", "image/jpeg")
+                        put("data", bitmapToBase64(cameraSnapshot))
+                    })
+                }
+            )
+        }
+        currentParts.put(JSONObject().put("text", userMessage))
+        contents.put(
+            JSONObject().apply {
+                put("role", "user")
+                put("parts", currentParts)
+            }
+        )
+        return contents
+    }
+
+    private fun executeChatCall(
+        key: String,
+        modelId: String,
+        systemPrompt: String,
+        contents: JSONArray,
+        useSearch: Boolean
+    ): Result<GeminiChatResult> = runCatching {
+        val payload = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            })
+            put("contents", contents)
+            if (useSearch) {
+                put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            }
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.88)
+                put("maxOutputTokens", 900)
+            })
+        }
+
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                error(extractErrorMessage(rawBody) ?: "Gemini API Error (${response.code})")
+            }
+            parseChatResponse(rawBody, modelId)
+        }
+    }
+
+    private fun chatModelRank(id: String): Int {
+        val s = id.lowercase()
+        return when {
+            s == "gemini-4-hydrogen" -> 1
+            s.startsWith("gemini-4") && !s.contains("carbon") -> 2
+            s.startsWith("gemini-3.8-flash") -> 3
+            s.startsWith("gemini-3.5-flash") -> 4
+            s.startsWith("gemini-3") && s.contains("flash") -> 5
+            s == "gemini-2.5-flash" -> 6
+            s.startsWith("gemini-2.5-flash") -> 7
+            s == "gemini-2.0-flash" -> 8
+            s.contains("flash") -> 9
+            s.contains("pro") -> 15
+            else -> 25
+        }
+    }
+
+    private fun liveModelRank(id: String): Int {
+        val s = id.lowercase()
+        return when {
+            s == "gemini-4-live" -> 1
+            s.startsWith("gemini-4-live") -> 2
+            s.startsWith("gemini-3.8-live") -> 3
+            s.contains("2.5-flash-native-audio") -> 4
+            s.contains("live-2.5-flash") -> 5
+            s.contains("2.0-flash-live") -> 6
+            s.contains("native-audio") -> 7
+            s.contains("live") -> 8
+            s.contains("2.0-flash-exp") -> 9
+            else -> 20
+        }
+    }
+
+    private fun parseChatResponse(rawBody: String, usedModel: String): GeminiChatResult {
         val root = JSONObject(rawBody)
         val candidates = root.optJSONArray("candidates") ?: JSONArray()
-        if (candidates.length() == 0) error("No response from Gemini.")
+        if (candidates.length() == 0) error("Gemini থেকে উত্তর আসেনি।")
 
         val candidate = candidates.getJSONObject(0)
         val rawText = extractTextFromCandidate(rawBody)
 
-        // Extract grounding sources if live search triggered
         val sources = mutableListOf<String>()
         val grounding = candidate.optJSONObject("groundingMetadata")
         val chunks = grounding?.optJSONArray("groundingChunks")
@@ -244,13 +451,16 @@ class GeminiClient {
             }
         }
 
-        // Parse [POSE:...], [EXPR:...], [AUTOMATE:...]
         val poseRegex = Regex("\\[POSE:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
         val exprRegex = Regex("\\[EXPR:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
+        val rememberRegex = Regex("\\[REMEMBER:([^\\]]+)]", RegexOption.IGNORE_CASE)
         val autoRegex = Regex("\\[AUTOMATE:([^\\]]+)]", RegexOption.IGNORE_CASE)
 
         val poseMatch = poseRegex.find(rawText)?.groupValues?.getOrNull(1)?.lowercase()
         val exprMatch = exprRegex.find(rawText)?.groupValues?.getOrNull(1)?.lowercase()
+        val rememberFacts = rememberRegex.findAll(rawText)
+            .mapNotNull { it.groupValues.getOrNull(1)?.trim()?.takeIf { f -> f.isNotBlank() } }
+            .toList()
         val autoMatch = autoRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
 
         val pose = AvatarPose.entries.firstOrNull { it.jsName == poseMatch }
@@ -259,6 +469,7 @@ class GeminiClient {
         val cleanText = rawText
             .replace(poseRegex, "")
             .replace(exprRegex, "")
+            .replace(rememberRegex, "")
             .replace(autoRegex, "")
             .trim()
 
@@ -266,8 +477,10 @@ class GeminiClient {
             cleanReply = cleanText.ifBlank { "হুম, বলো!" },
             pose = pose,
             expression = expr,
+            rememberFacts = rememberFacts,
             automationGoal = autoMatch?.takeIf { it.isNotBlank() },
-            searchSources = sources.distinct().take(4)
+            searchSources = sources.distinct().take(4),
+            usedModel = usedModel
         )
     }
 

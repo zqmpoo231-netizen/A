@@ -11,6 +11,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -49,8 +51,10 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
     private val _isEarpieceActive = MutableStateFlow(false)
     val isEarpieceActive: StateFlow<Boolean> = _isEarpieceActive.asStateFlow()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var onFinalResultCallback: ((String) -> Unit)? = null
     private var onErrorCallback: ((String) -> Unit)? = null
+    private var onSpeakDoneCallback: (() -> Unit)? = null
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -71,15 +75,30 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
 
             override fun onDone(utteranceId: String?) {
                 _isSpeaking.value = false
+                mainHandler.post {
+                    val cb = onSpeakDoneCallback
+                    onSpeakDoneCallback = null
+                    cb?.invoke()
+                }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 _isSpeaking.value = false
+                mainHandler.post {
+                    val cb = onSpeakDoneCallback
+                    onSpeakDoneCallback = null
+                    cb?.invoke()
+                }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 _isSpeaking.value = false
+                mainHandler.post {
+                    val cb = onSpeakDoneCallback
+                    onSpeakDoneCallback = null
+                    cb?.invoke()
+                }
             }
         })
     }
@@ -151,8 +170,17 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    fun speak(text: String, pitch: Float = 1.08f, speed: Float = 1.0f) {
-        if (!ttsReady || text.isBlank()) return
+    fun speak(
+        text: String,
+        pitch: Float = 1.15f,
+        speed: Float = 1.02f,
+        onDone: (() -> Unit)? = null
+    ) {
+        if (!ttsReady || text.isBlank()) {
+            onDone?.invoke()
+            return
+        }
+        onSpeakDoneCallback = onDone
         applyAudioRouting(_isEarpieceActive.value)
 
         val hasBengali = text.any { it in '\u0980'..'\u09FF' }
@@ -161,8 +189,22 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
         if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
             tts?.setLanguage(Locale.US)
         }
-        tts?.setPitch(pitch.coerceIn(0.6f, 1.6f))
-        tts?.setSpeechRate(speed.coerceIn(0.6f, 1.6f))
+
+        // Prefer a sweet female voice if available in device TTS voices
+        runCatching {
+            val voices = tts?.voices
+            val femaleVoice = voices?.firstOrNull { v ->
+                v.locale.language == targetLocale.language &&
+                    (v.name.contains("female", true) ||
+                        v.name.contains("-f-", true) ||
+                        v.name.contains("bn-bd-x-ban", true) ||
+                        v.name.contains("sfg", true))
+            }
+            if (femaleVoice != null) tts?.voice = femaleVoice
+        }
+
+        tts?.setPitch(pitch.coerceIn(0.8f, 1.5f))
+        tts?.setSpeechRate(speed.coerceIn(0.75f, 1.35f))
 
         val params = Bundle().apply {
             val stream = if (_isEarpieceActive.value) {
@@ -178,6 +220,7 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
     }
 
     fun stopSpeaking() {
+        onSpeakDoneCallback = null
         tts?.stop()
         _isSpeaking.value = false
     }

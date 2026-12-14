@@ -42,8 +42,11 @@ class MiraPreferencesRepository(private val context: Context) {
         val AUTO_EARPIECE_PROXIMITY = booleanPreferencesKey("auto_earpiece_proximity")
         val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val SWEET_VOICE = stringPreferencesKey("sweet_voice")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val SELECTED_MODEL = stringPreferencesKey("selected_model")
+        val RESOLVED_CHAT_MODEL = stringPreferencesKey("resolved_chat_model")
+        val RESOLVED_LIVE_MODEL = stringPreferencesKey("resolved_live_model")
     }
 
     val vrmDirectory: File
@@ -66,10 +69,13 @@ class MiraPreferencesRepository(private val context: Context) {
             enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
             isEarpieceMode = prefs[Keys.IS_EARPIECE_MODE] ?: false,
             autoEarpieceOnProximity = prefs[Keys.AUTO_EARPIECE_PROXIMITY] ?: false,
-            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.08f,
-            voiceSpeed = prefs[Keys.VOICE_SPEED] ?: 1.0f,
+            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.15f,
+            voiceSpeed = prefs[Keys.VOICE_SPEED] ?: 1.02f,
+            sweetVoice = MiraSweetVoice.fromApiName(prefs[Keys.SWEET_VOICE]),
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            selectedModel = prefs[Keys.SELECTED_MODEL] ?: "gemini-2.5-flash"
+            selectedModel = prefs[Keys.SELECTED_MODEL] ?: "auto",
+            resolvedChatModel = prefs[Keys.RESOLVED_CHAT_MODEL] ?: "",
+            resolvedLiveModel = prefs[Keys.RESOLVED_LIVE_MODEL] ?: ""
         )
     }
 
@@ -113,6 +119,17 @@ class MiraPreferencesRepository(private val context: Context) {
 
     suspend fun setAutoEarpieceOnProximity(enabled: Boolean) {
         context.miraDataStore.edit { it[Keys.AUTO_EARPIECE_PROXIMITY] = enabled }
+    }
+
+    suspend fun setSweetVoice(voice: MiraSweetVoice) {
+        context.miraDataStore.edit { it[Keys.SWEET_VOICE] = voice.apiVoiceName }
+    }
+
+    suspend fun saveResolvedModels(chatModel: String, liveModel: String) {
+        context.miraDataStore.edit { prefs ->
+            if (chatModel.isNotBlank()) prefs[Keys.RESOLVED_CHAT_MODEL] = chatModel
+            if (liveModel.isNotBlank()) prefs[Keys.RESOLVED_LIVE_MODEL] = liveModel
+        }
     }
 
     suspend fun updateVoiceAndSearchSettings(

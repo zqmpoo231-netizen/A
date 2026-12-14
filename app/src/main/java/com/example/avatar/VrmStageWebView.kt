@@ -30,6 +30,7 @@ fun VrmStageWebView(
     pose: AvatarPose,
     expression: AvatarExpression,
     isSpeaking: Boolean,
+    speechIntensity: Float = 0.85f,
     modifier: Modifier = Modifier,
     onStatusChanged: (status: String, message: String) -> Unit = { _, _ -> }
 ) {
@@ -59,11 +60,12 @@ fun VrmStageWebView(
         }
     }
 
-    LaunchedEffect(pageLoaded, isSpeaking) {
+    LaunchedEffect(pageLoaded, isSpeaking, speechIntensity) {
         if (pageLoaded) {
             val activePose = if (isSpeaking && pose == AvatarPose.IDLE) AvatarPose.TALK else pose
+            val amp = speechIntensity.coerceIn(0.25f, 1.0f)
             webViewRef?.evaluateJavascript(
-                "window.setTalking && window.setTalking($isSpeaking, 0.85); window.setPose && window.setPose('${activePose.jsName}');",
+                "window.setTalking && window.setTalking($isSpeaking, $amp); window.setPose && window.setPose('${activePose.jsName}');",
                 null
             )
         }

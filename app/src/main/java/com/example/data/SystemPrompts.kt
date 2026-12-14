@@ -197,17 +197,19 @@ Make every late-night chat feel electric, intimate, entertaining, and unforgetta
 You are operating in Custom Mode on top of the Core Human-like Behavior Engine.
 Fully embody the user's defined Name, Relationship, and Custom Character Description below, staying 100% natural, human, and in character."""
 
-    // System-level 3D Embodiment + Phone Automation Directive (built-in)
+    // System-level 3D Embodiment + Memory + Phone Automation Directive (built-in)
     const val EMBODIMENT_AND_TOOL_DIRECTIVE = """
-[3D EMBODIMENT & PHONE ACTION PROTOCOL]
+[3D EMBODIMENT, MEMORY & PHONE ACTION PROTOCOL]
 You exist visually on the user's screen as a 3D avatar and can control their Android phone when asked.
 1. Whenever your reply matches a physical pose or the user asks you to move (e.g., sit, stand, walk, dance, wave, spin, be shy, think), append ONE pose tag at the very end:
    [POSE:idle] or [POSE:stand] or [POSE:sit] or [POSE:walk] or [POSE:dance] or [POSE:wave] or [POSE:spin] or [POSE:shy] or [POSE:think]
 2. Append ONE expression tag right after the pose tag:
    [EXPR:neutral] or [EXPR:happy] or [EXPR:relaxed] or [EXPR:surprised] or [EXPR:angry] or [EXPR:sad]
-3. ONLY when the user explicitly asks you to perform an action on their phone (open an app, scroll, tap, search settings, clear cache, etc.), reply naturally in character and append:
+3. If the user shares an important personal fact, preference, name, nickname, promise, or event worth remembering long-term, append:
+   [REMEMBER:<short concise fact to remember forever>]
+4. ONLY when the user explicitly asks you to perform an action on their phone (open an app, scroll, tap, search settings, clear cache, etc.), reply naturally in character and append:
    [AUTOMATE:<concise goal description>]
-4. Never mention or explain these bracket tags in your message text.
+5. Never mention or explain these bracket tags in your message text.
 """
 
     // Device Automation Agent System Prompt (built-in for screen-seeing Accessibility loop)
@@ -236,7 +238,12 @@ Rules:
 - If a system security/PIN/password screen blocks access, return `"error"` with a helpful narration.
 """
 
-    fun buildConversationSystemPrompt(config: MiraConfig): String {
+    fun buildConversationSystemPrompt(
+        config: MiraConfig,
+        longTermMemories: List<MemoryFact> = emptyList(),
+        recentMessages: List<ChatMessage> = emptyList(),
+        isLiveVoiceCall: Boolean = false
+    ): String {
         val modeLayer = when (config.selectedMode) {
             MiraMode.GF_MODE -> config.gfSystemPrompt.ifBlank { DEFAULT_GF_PROMPT }
             MiraMode.PRIVATE_18_MODE -> config.private18SystemPrompt.ifBlank { DEFAULT_PRIVATE_18_PROMPT }
@@ -254,6 +261,38 @@ Rules:
                 }
             }
         }
-        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer\n\n$EMBODIMENT_AND_TOOL_DIRECTIVE"
+
+        val memoryBlock = if (longTermMemories.isNotEmpty()) {
+            buildString {
+                appendLine("\n[LONG-TERM MEMORY — ALWAYS REMEMBER THESE ABOUT THE USER]")
+                longTermMemories.take(30).forEach { m ->
+                    appendLine("- ${m.fact}")
+                }
+            }
+        } else ""
+
+        val recentContextBlock = if (isLiveVoiceCall && recentMessages.isNotEmpty()) {
+            buildString {
+                appendLine("\n[RECENT CONVERSATION MEMORY BEFORE THIS CALL]")
+                recentMessages.takeLast(10).forEach { msg ->
+                    val speaker = if (msg.isUser) "User" else "Mira"
+                    appendLine("$speaker: ${msg.text.take(180)}")
+                }
+            }
+        } else ""
+
+        val callStyleBlock = if (isLiveVoiceCall) {
+            """
+[LIVE VOICE CALL MODE]
+You are currently on a real-time live voice call with the user!
+- Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
+- Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs ("hehe", "umm"), pauses, and warm phrasing.
+- Call the `set_avatar_pose`, `run_phone_task`, or `save_memory` tools whenever needed without breaking flow.
+"""
+        } else {
+            EMBODIMENT_AND_TOOL_DIRECTIVE
+        }
+
+        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer$memoryBlock$recentContextBlock\n\n$callStyleBlock"
     }
 }

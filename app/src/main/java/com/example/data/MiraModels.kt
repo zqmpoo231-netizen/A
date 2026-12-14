@@ -22,6 +22,38 @@ enum class MiraMode(val id: String, val title: String, val subtitle: String) {
     }
 }
 
+enum class MiraSweetVoice(
+    val apiVoiceName: String,
+    val displayTitle: String,
+    val subtitle: String
+) {
+    LEDA(
+        apiVoiceName = "Leda",
+        displayTitle = "Leda (মিষ্টি ও কিউট)",
+        subtitle = "Youthful, sweet & bubbly girl voice"
+    ),
+    AOEDE(
+        apiVoiceName = "Aoede",
+        displayTitle = "Aoede (প্রাণবন্ত ও আদুরে)",
+        subtitle = "Warm, expressive & breezy female voice"
+    ),
+    ZEPHYR(
+        apiVoiceName = "Zephyr",
+        displayTitle = "Zephyr (নরম ও কোমল)",
+        subtitle = "Soft, gentle & bright voice"
+    ),
+    KORE(
+        apiVoiceName = "Kore",
+        displayTitle = "Kore (উষ্ণ ও যত্নশীল)",
+        subtitle = "Caring, natural & clear female voice"
+    );
+
+    companion object {
+        fun fromApiName(name: String?): MiraSweetVoice =
+            entries.firstOrNull { it.apiVoiceName.equals(name, ignoreCase = true) } ?: LEDA
+    }
+}
+
 enum class AvatarPose(val jsName: String, val label: String) {
     IDLE("idle", "Idle"),
     TALK("talk", "Talking"),
@@ -78,10 +110,13 @@ data class MiraConfig(
     val enableAutoSpeak: Boolean = true,
     val isEarpieceMode: Boolean = false,
     val autoEarpieceOnProximity: Boolean = false,
-    val voicePitch: Float = 1.08f,
-    val voiceSpeed: Float = 1.0f,
+    val voicePitch: Float = 1.15f,
+    val voiceSpeed: Float = 1.02f,
+    val sweetVoice: MiraSweetVoice = MiraSweetVoice.LEDA,
     val onboardingCompleted: Boolean = false,
-    val selectedModel: String = "gemini-2.5-flash"
+    val selectedModel: String = "auto",
+    val resolvedChatModel: String = "",
+    val resolvedLiveModel: String = ""
 ) {
     val allCharacters: List<VrmCharacterInfo>
         get() = listOf(
