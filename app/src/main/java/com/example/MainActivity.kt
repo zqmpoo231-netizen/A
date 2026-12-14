@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
                 val cameraVisionEnabled by viewModel.cameraVisionEnabled.collectAsStateWithLifecycle()
                 val isEarpieceActive by viewModel.isEarpieceActive.collectAsStateWithLifecycle()
                 val previewingVoice by viewModel.previewingVoice.collectAsStateWithLifecycle()
+                val isGeneratingLook by viewModel.isGeneratingLook.collectAsStateWithLifecycle()
 
                 if (!isPrefsLoaded) {
                     return@MiraTheme
@@ -265,6 +266,7 @@ class MainActivity : ComponentActivity() {
                                 isOrbRunning = isOrbRunning,
                                 cameraVisionEnabled = cameraVisionEnabled,
                                 isEarpieceActive = isEarpieceActive,
+                                isGeneratingLook = isGeneratingLook,
                                 onVrmStatusChanged = viewModel::onVrmStatusChanged,
                                 onSelectPose = viewModel::setPose,
                                 onSendMessage = viewModel::sendMessage,
@@ -275,6 +277,9 @@ class MainActivity : ComponentActivity() {
                                 onRegisterCameraProvider = viewModel::registerCameraSnapshotProvider,
                                 onSendLiveCameraFrame = viewModel::pushLiveCameraFrameIfReady,
                                 onImportVrmUri = viewModel::importVrmUri,
+                                onPickCustomPhoto = viewModel::importCustomPhotoUri,
+                                onResetRealisticLook = viewModel::resetRealisticLook,
+                                onQuickChangeLook = viewModel::triggerLookChange,
                                 onStopAutomation = viewModel::stopAutomationTask,
                                 onDismissBanner = viewModel::clearBanner,
                                 onNavigateToModes = {
@@ -387,6 +392,7 @@ class MainActivity : ComponentActivity() {
                                 onSelectCharacter = viewModel::selectCharacter,
                                 onDeleteCharacter = viewModel::deleteCharacter,
                                 onImportVrmUri = viewModel::importVrmUri,
+                                onImportCustomPhotoUri = viewModel::importCustomPhotoUri,
                                 onBack = { navController.popBackStack() }
                             )
                         }

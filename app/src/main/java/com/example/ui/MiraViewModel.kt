@@ -2,9 +2,11 @@ package com.example.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.ai.GeminiClient
 import com.example.ai.GeminiLiveCallClient
 import com.example.ai.LiveCallCallbacks
@@ -15,6 +17,7 @@ import com.example.automation.MiraAutomationRunner
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
 import com.example.data.ChatMessage
+import com.example.data.LookIntentParser
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
@@ -30,6 +33,7 @@ import com.example.data.SystemPrompts
 import com.example.data.VrmCharacterInfo
 import com.example.overlay.MiraOrbService
 import com.example.voice.MiraVoiceManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -94,6 +99,11 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _previewingVoice = MutableStateFlow<MiraSweetVoice?>(null)
     val previewingVoice: StateFlow<MiraSweetVoice?> = _previewingVoice.asStateFlow()
 
+    private val _isGeneratingLook = MutableStateFlow(false)
+    val isGeneratingLook: StateFlow<Boolean> = _isGeneratingLook.asStateFlow()
+
+    private var lastLookTriggerMs = 0L
+
     private val _isContinuousFallbackCall = MutableStateFlow(false)
     private var activeCameraProvider: (() -> Bitmap?)? = null
 
@@ -128,6 +138,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             override fun onPoseCommand(pose: AvatarPose, expression: AvatarExpression?) {
                 _currentPose.value = pose
                 expression?.let { _currentExpression.value = it }
+            }
+
+            override fun onChangeLookCommand(lookPrompt: String) {
+                triggerLookChange(lookPrompt)
             }
 
             override fun onPhoneTaskCommand(goal: String) {
@@ -419,6 +433,13 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             _currentPose.value = pose
             expr?.let { _currentExpression.value = it }
         }
+        if (LookIntentParser.isResetLook(clean)) {
+            resetRealisticLook()
+        } else {
+            LookIntentParser.detectLookChangeRequest(clean)?.let { lookReq ->
+                triggerLookChange(lookReq)
+            }
+        }
         if (isLiveCallActive.value && callStatus.value == LiveCallStatus.CONNECTED_LIVE) {
             viewModelScope.launch {
                 appendAndSaveMessage(
@@ -470,6 +491,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { res ->
                 res.pose?.let { _currentPose.value = it }
                 res.expression?.let { _currentExpression.value = it }
+                res.lookPrompt?.let { triggerLookChange(it) }
 
                 if (res.rememberFacts.isNotEmpty()) {
                     var updated = _memoryFacts.value
@@ -702,6 +724,77 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 _vrmStatus.value = "Import Failed"
             }
         }
+    }
+
+    fun importCustomPhotoUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = repo.saveCustomPhotoFromUri(uri)
+            res.onSuccess {
+                _statusBanner.value = "আপনার রিয়ালিস্টিক ছবি সেট হয়েছে!"
+            }.onFailure { err ->
+                _statusBanner.value = "ছবি সেট করা যায়নি: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun resetRealisticLook() {
+        viewModelScope.launch {
+            repo.setActiveRealisticImagePath("")
+        }
+    }
+
+    fun triggerLookChange(rawPrompt: String) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isBlank()) return
+        if (LookIntentParser.isResetLook(prompt) || prompt.equals("reset", ignoreCase = true)) {
+            resetRealisticLook()
+            return
+        }
+        val cfg = config.value
+        if (cfg.apiKey.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (_isGeneratingLook.value || (now - lastLookTriggerMs < 9000L)) return
+        lastLookTriggerMs = now
+
+        viewModelScope.launch {
+            _isGeneratingLook.value = true
+            try {
+                if (!cfg.isRealisticMode) {
+                    repo.selectCharacter("realistic_lia")
+                }
+                val baseBitmap = withContext(Dispatchers.IO) {
+                    decodeBaseRealisticBitmap(cfg)
+                } ?: return@launch
+
+                val res = gemini.generateRealisticLook(
+                    apiKey = cfg.apiKey,
+                    baseBitmap = baseBitmap,
+                    lookInstruction = prompt
+                )
+                res.onSuccess { bytes ->
+                    repo.saveGeneratedLookBytes(bytes)
+                }.onFailure { err ->
+                    _statusBanner.value = "লুক পরিবর্তন ব্যর্থ: ${err.localizedMessage ?: "মডেল পাওয়া যায়নি"}"
+                }
+            } finally {
+                _isGeneratingLook.value = false
+            }
+        }
+    }
+
+    private fun decodeBaseRealisticBitmap(cfg: MiraConfig): Bitmap? {
+        if (cfg.selectedCharacterId == "realistic_custom" && cfg.customPhotoPath.isNotBlank()) {
+            val customFile = File(cfg.customPhotoPath)
+            if (customFile.exists()) {
+                BitmapFactory.decodeFile(customFile.absolutePath)?.let { return it }
+            }
+        }
+        val resId = if (cfg.selectedCharacterId == "realistic_saree") {
+            R.drawable.img_mira_realistic_saree_1797266923090
+        } else {
+            R.drawable.img_mira_realistic_default_1797266921415
+        }
+        return BitmapFactory.decodeResource(getApplication<Application>().resources, resId)
     }
 
     fun selectCharacter(character: VrmCharacterInfo) {

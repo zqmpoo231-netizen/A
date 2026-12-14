@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -38,11 +39,14 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Checkroom
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
@@ -89,6 +93,7 @@ import com.example.data.MiraMode
 import com.example.overlay.MiraOrbService
 import com.example.ui.components.CameraPreviewBox
 import com.example.ui.components.GlowingMicOrb
+import com.example.ui.components.RealisticStageView
 import com.example.ui.theme.ElevatedGlass
 import com.example.ui.theme.ErrorCoral
 import com.example.ui.theme.LiaGlowViolet
@@ -123,6 +128,7 @@ fun LiveStageScreen(
     isOrbRunning: Boolean,
     cameraVisionEnabled: Boolean,
     isEarpieceActive: Boolean,
+    isGeneratingLook: Boolean,
     onVrmStatusChanged: (String, String) -> Unit,
     onSelectPose: (AvatarPose) -> Unit,
     onSendMessage: (String, Bitmap?) -> Unit,
@@ -133,6 +139,9 @@ fun LiveStageScreen(
     onRegisterCameraProvider: ((() -> Bitmap?)?) -> Unit,
     onSendLiveCameraFrame: () -> Unit,
     onImportVrmUri: (Uri) -> Unit,
+    onPickCustomPhoto: (Uri) -> Unit,
+    onResetRealisticLook: () -> Unit,
+    onQuickChangeLook: (String) -> Unit,
     onStopAutomation: () -> Unit,
     onDismissBanner: () -> Unit,
     onNavigateToModes: () -> Unit,
@@ -144,6 +153,12 @@ fun LiveStageScreen(
     var snapshotProvider by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
 
     val isHindi = config.selectedLanguage == MiraLanguage.HINDI
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickCustomPhoto(uri)
+    }
 
     val vrmPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -182,17 +197,30 @@ fun LiveStageScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // 1. Fullscreen opaque 3D VRM Character Stage (no conflicting alpha compositing)
-        VrmStageWebView(
-            vrmFile = selectedVrmFile,
-            pose = currentPose,
-            expression = currentExpression,
-            isSpeaking = isSpeaking,
-            speechIntensity = speechIntensity,
-            reduceMotion = config.reduceMotion,
-            onStatusChanged = onVrmStatusChanged,
-            modifier = Modifier.fillMaxSize()
-        )
+        // 1. Photorealistic LIA-style Stage (default) OR 3D VRM Stage
+        if (config.isRealisticMode) {
+            RealisticStageView(
+                config = config,
+                currentPose = currentPose,
+                currentExpression = currentExpression,
+                isSpeaking = isSpeaking,
+                speechIntensity = speechIntensity,
+                isGeneratingLook = isGeneratingLook,
+                reduceMotion = config.reduceMotion,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            VrmStageWebView(
+                vrmFile = selectedVrmFile,
+                pose = currentPose,
+                expression = currentExpression,
+                isSpeaking = isSpeaking,
+                speechIntensity = speechIntensity,
+                reduceMotion = config.reduceMotion,
+                onStatusChanged = onVrmStatusChanged,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Top & bottom subtle gradient vignette for HUD legibility
         Box(
@@ -641,15 +669,79 @@ fun LiveStageScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isHindi) "3D कैरेक्टर व पोज़" else "৩ডি পজিশন ও টুলস",
+                        text = if (isHindi) "रियल लुक, पोज़ और टूल्स" else "রিয়ালিস্টিক লুক ও পজিশন",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = vrmStatus,
+                        text = if (config.isRealisticMode) "Realistic" else vrmStatus,
                         style = MaterialTheme.typography.labelSmall,
                         color = SuccessMint
                     )
+                }
+
+                // Quick Outfit / Realistic Look controls
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val quickLooks = if (isHindi) {
+                        listOf(
+                            "नीली साड़ी" to "wearing an elegant royal blue silk saree with silver jewelry",
+                            "लाल साड़ी" to "wearing a gorgeous traditional crimson red and gold silk saree",
+                            "पार्टी ड्रेस" to "wearing a stylish evening cocktail gown"
+                        )
+                    } else {
+                        listOf(
+                            "নীল শাড়ি" to "wearing an elegant royal blue silk saree with silver jewelry",
+                            "লাল শাড়ি" to "wearing a gorgeous traditional crimson red and gold silk saree",
+                            "পার্টি ড্রেস" to "wearing a stylish evening cocktail gown"
+                        )
+                    }
+                    quickLooks.forEach { (label, prompt) ->
+                        AssistChip(
+                            onClick = {
+                                showStageToolsSheet = false
+                                onQuickChangeLook(prompt)
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Checkroom,
+                                    contentDescription = null,
+                                    tint = RoseQuartz,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(label) },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = ElevatedGlass,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = BorderStroke(1.dp, RoseQuartz.copy(alpha = 0.5f))
+                        )
+                    }
+                    if (config.activeRealisticImagePath.isNotBlank()) {
+                        AssistChip(
+                            onClick = {
+                                showStageToolsSheet = false
+                                onResetRealisticLook()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = LuminousCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(if (isHindi) "असली रूप" else "আসল রূপ") },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = ElevatedGlass,
+                                labelColor = LuminousCyan
+                            ),
+                            border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.5f))
+                        )
+                    }
                 }
 
                 FlowRow(
@@ -678,6 +770,23 @@ fun LiveStageScreen(
                     OutlinedButton(
                         onClick = {
                             showStageToolsSheet = false
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_realistic_photo_button")
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = RoseQuartz)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isHindi) "गैलरी फोटो" else "গ্যালারি ছবি", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showStageToolsSheet = false
                             vrmPickerLauncher.launch(arrayOf("*/*"))
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -687,34 +796,34 @@ fun LiveStageScreen(
                     ) {
                         Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = LuminousCyan)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isHindi) ".vrm जोड़ें" else ".vrm যোগ করুন")
+                        Text(if (isHindi) ".vrm जोड़ें" else ".vrm যোগ", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                }
 
-                    OutlinedButton(
-                        onClick = {
-                            showStageToolsSheet = false
-                            if (!Settings.canDrawOverlays(context)) {
-                                context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
+                OutlinedButton(
+                    onClick = {
+                        showStageToolsSheet = false
+                        if (!Settings.canDrawOverlays(context)) {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
                                 )
-                            } else if (isOrbRunning) {
-                                MiraOrbService.stop(context)
-                            } else {
-                                MiraOrbService.start(context)
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("toggle_orb_button")
-                    ) {
-                        Icon(Icons.Rounded.BubbleChart, contentDescription = null, tint = LiaGlowViolet)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isOrbRunning) "Orb বন্ধ" else "Floating Orb")
-                    }
+                            )
+                        } else if (isOrbRunning) {
+                            MiraOrbService.stop(context)
+                        } else {
+                            MiraOrbService.start(context)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("toggle_orb_button")
+                ) {
+                    Icon(Icons.Rounded.BubbleChart, contentDescription = null, tint = LiaGlowViolet)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isOrbRunning) "Floating Orb বন্ধ" else "Floating Orb চালু")
                 }
             }
         }

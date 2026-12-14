@@ -117,9 +117,13 @@ enum class AvatarPose(val jsName: String, val label: String) {
     STAND("stand", "Stand"),
     SIT("sit", "Sit"),
     WALK("walk", "Walk"),
+    RUN("run", "Run"),
+    LIE("lie", "Lie"),
     DANCE("dance", "Dance"),
     WAVE("wave", "Wave"),
     SPIN("spin", "Spin"),
+    JUMP("jump", "Jump"),
+    CLAP("clap", "Clap"),
     SHY("shy", "Shy"),
     THINK("think", "Think")
 }
@@ -138,7 +142,8 @@ data class VrmCharacterInfo(
     val id: String,
     val displayName: String,
     val fileName: String,
-    val isBuiltIn: Boolean = false
+    val isBuiltIn: Boolean = false,
+    val isRealistic: Boolean = false
 )
 
 data class ChatMessage(
@@ -168,7 +173,9 @@ data class MiraConfig(
     val customRelationship: String = "",
     val customDescription: String = "",
     val isAge18Confirmed: Boolean = false,
-    val selectedCharacterId: String = "builtin_mira",
+    val selectedCharacterId: String = "realistic_lia",
+    val activeRealisticImagePath: String = "",
+    val customPhotoPath: String = "",
     val importedCharacters: List<VrmCharacterInfo> = emptyList(),
     val enableLiveSearch: Boolean = true,
     val enableAutoSpeak: Boolean = true,
@@ -183,24 +190,65 @@ data class MiraConfig(
     val resolvedChatModel: String = "",
     val resolvedLiveModel: String = ""
 ) {
+    val isRealisticMode: Boolean
+        get() = selectedCharacterId.startsWith("realistic_")
+
     val allCharacters: List<VrmCharacterInfo>
-        get() = listOf(
-            VrmCharacterInfo(
-                id = "builtin_mira",
-                displayName = "Mira 3D (Original)",
-                fileName = "",
-                isBuiltIn = true
+        get() = buildList {
+            add(
+                VrmCharacterInfo(
+                    id = "realistic_lia",
+                    displayName = "Mira Realistic (LIA Style)",
+                    fileName = "",
+                    isBuiltIn = true,
+                    isRealistic = true
+                )
             )
-        ) + importedCharacters
+            add(
+                VrmCharacterInfo(
+                    id = "realistic_saree",
+                    displayName = "Mira Saree Edition (Real)",
+                    fileName = "",
+                    isBuiltIn = true,
+                    isRealistic = true
+                )
+            )
+            if (customPhotoPath.isNotBlank()) {
+                add(
+                    VrmCharacterInfo(
+                        id = "realistic_custom",
+                        displayName = "My Uploaded Portrait",
+                        fileName = customPhotoPath,
+                        isBuiltIn = true,
+                        isRealistic = true
+                    )
+                )
+            }
+            add(
+                VrmCharacterInfo(
+                    id = "builtin_mira",
+                    displayName = "Mira 3D (Anime)",
+                    fileName = "",
+                    isBuiltIn = true,
+                    isRealistic = false
+                )
+            )
+            addAll(importedCharacters)
+        }
 }
 
 object PoseIntentParser {
+    private val stopWords = listOf("থামো", "থাম", "চুপ কর", "বন্ধ কর", "রুখো", "रुको", "रुक जा", "stop moving", "stand still")
+    private val runWords = listOf("দৌড়াও", "দৌড়াও", "দৌড়া", "দৌড়া", "দৌড়", "দৌড়", "भागो", "दौड़ो", "दौड़", "run")
+    private val lieWords = listOf("শুয়ে", "শুয়ে", "শোও", "শুতে", "ঘুমাও", "লেট जा", "लेट जाओ", "लेट", "सो जाओ", "lie down", "lay down")
     private val sitWords = listOf("বসো", "বসে প", "বসে যা", "বইসো", "बैठो", "बैठ जा", "sit down", "take a seat")
     private val standWords = listOf("দাঁড়াও", "দাঁড়াও", "উঠে দাঁড়", "উঠে দাঁড়", "সোজা হ", "खड़ी हो", "खड़े हो", "stand up")
     private val danceWords = listOf("নাচো", "নাচ", "ড্যান্স", "नाचो", "नाच", "डांस", "dance")
     private val walkWords = listOf("হাঁটো", "হাঁট", "টহল", "টহলাও", "टहलो", "पैदल", "walk")
     private val waveWords = listOf("হাত নাড়", "হাত নাড়", "হাত নেড়", "হাত নেড়", "हाथ हिल", "wave")
     private val spinWords = listOf("ঘোরো", "ঘুরো", "ঘুরে দেখা", "পাক খা", "गोल घूम", "घूमो", "घूम जा", "spin", "turn around")
+    private val jumpWords = listOf("লাফাও", "লাফ দাও", "লাফ", "कूदो", "jump")
+    private val clapWords = listOf("তালি", "হাততালি", "ताली", "clap")
     private val shyWords = listOf("লজ্জা", "शर्मा", "शर्म", "shy", "blush")
     private val thinkWords = listOf("ভাবো", "চিন্তা কর", "सोचो", "think")
 
@@ -208,7 +256,12 @@ object PoseIntentParser {
         val text = raw.trim().lowercase()
         if (text.isBlank()) return null
         return when {
+            stopWords.any { text.contains(it) } -> AvatarPose.IDLE to AvatarExpression.NEUTRAL
+            runWords.any { text.contains(it) } -> AvatarPose.RUN to AvatarExpression.HAPPY
+            lieWords.any { text.contains(it) } -> AvatarPose.LIE to AvatarExpression.RELAXED
             danceWords.any { text.contains(it) } -> AvatarPose.DANCE to AvatarExpression.HAPPY
+            jumpWords.any { text.contains(it) } -> AvatarPose.JUMP to AvatarExpression.HAPPY
+            clapWords.any { text.contains(it) } -> AvatarPose.CLAP to AvatarExpression.HAPPY
             spinWords.any { text.contains(it) } -> AvatarPose.SPIN to AvatarExpression.HAPPY
             waveWords.any { text.contains(it) } -> AvatarPose.WAVE to AvatarExpression.HAPPY
             sitWords.any { text.contains(it) } -> AvatarPose.SIT to AvatarExpression.RELAXED
@@ -218,6 +271,33 @@ object PoseIntentParser {
             thinkWords.any { text.contains(it) } -> AvatarPose.THINK to AvatarExpression.NEUTRAL
             else -> null
         }
+    }
+}
+
+object LookIntentParser {
+    private val resetKeywords = listOf("আগের মতো", "আসল রূপ", "রিসেট লুক", "reset look", "पहले जैसी")
+    private val outfitOrPoseTriggers = listOf(
+        "শাড়ি", "শাড়ি", "সাড়ি", "साड़ी", "saree", "sari",
+        "গাউন", "লেহেঙ্গা", "लहंगा", "সালোয়ার", "सूट", "কুর্তি", "कुर्ती",
+        "পাঞ্জাবি", "হুডি", "জিন্স", "টি-শার্ট", "টপ", "ড্রেস", "পোশাক", "জামা",
+        "কাপড়", "कपड़े", "dress", "outfit", "wear", "পরা", "পরো", "पहनो", "पहन",
+        "চশমা", "चश्मा", "glasses", "হিজাব", "বোরকা",
+        "শুয়ে থাক", "শুয়ে থাক", "বসে থাক", "দৌড়া", "হাঁট"
+    )
+
+    fun isResetLook(raw: String): Boolean {
+        val text = raw.trim().lowercase()
+        return resetKeywords.any { text.contains(it) }
+    }
+
+    fun detectLookChangeRequest(raw: String): String? {
+        val text = raw.trim()
+        val lower = text.lowercase()
+        if (lower.isBlank()) return null
+        if (!outfitOrPoseTriggers.any { lower.contains(it) }) return null
+        // Exclude pure non-visual commands
+        if (lower.contains("থামো") || lower.contains("रुको")) return null
+        return text
     }
 }
 

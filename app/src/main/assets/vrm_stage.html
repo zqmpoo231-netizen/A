@@ -603,6 +603,52 @@
         rLoArmZ = 0.42 * s;
         lUpArmZ = -1.02 * s;
         lLoArmY = -0.65;
+      } else if (currentPose === 'run') {
+        const r = t * 9.0;
+        wrapperY = Math.abs(Math.sin(r)) * 0.085;
+        spineX = 0.22 * s;
+        hipRotY = Math.sin(r) * 0.14;
+        hipRotZ = Math.cos(r) * 0.06;
+        lUpLegX = -Math.sin(r) * 0.92 * s;
+        rUpLegX = Math.sin(r) * 0.92 * s;
+        lLoLegX = Math.max(0, -Math.cos(r)) * 1.25 * s;
+        rLoLegX = Math.max(0, Math.cos(r)) * 1.25 * s;
+        lUpArmX = Math.sin(r) * 0.85 * s;
+        rUpArmX = -Math.sin(r) * 0.85 * s;
+        lUpArmZ = -1.05 * s;
+        rUpArmZ = 1.05 * s;
+        lLoArmY = -1.05;
+        rLoArmY = 1.05;
+      } else if (currentPose === 'lie') {
+        wrapperY = 0.22;
+        if (vrmWrapper) vrmWrapper.rotation.x = -Math.PI / 2;
+        lUpArmZ = -0.95 * s;
+        rUpArmZ = 0.95 * s;
+        lLoArmY = -0.55;
+        rLoArmY = 0.55;
+        lUpLegX = -0.15 * s;
+        rUpLegX = 0.10 * s;
+        lLoLegX = 0.28 * s;
+      } else if (currentPose === 'jump') {
+        const j = Math.abs(Math.sin(t * 5.2));
+        wrapperY = j * 0.42;
+        lUpLegX = -j * 0.45 * s;
+        rUpLegX = -j * 0.45 * s;
+        lLoLegX = j * 0.85 * s;
+        rLoLegX = j * 0.85 * s;
+        lUpArmZ = (-0.25 - j * 0.25) * s;
+        rUpArmZ = (0.25 + j * 0.25) * s;
+        lLoArmY = -0.45;
+        rLoArmY = 0.45;
+      } else if (currentPose === 'clap') {
+        const c = Math.abs(Math.sin(t * 8.5));
+        lUpArmX = -0.68 * s;
+        rUpArmX = -0.68 * s;
+        lUpArmZ = (-0.98 - c * 0.12) * s;
+        rUpArmZ = (0.98 + c * 0.12) * s;
+        lLoArmY = -1.15 - c * 0.35;
+        rLoArmY = 1.15 + c * 0.35;
+        headX = Math.sin(t * 4.2) * 0.06;
       } else if (currentPose === 'spin') {
         spinAccum += dt * 4.5;
         if (vrmWrapper) {
@@ -621,6 +667,9 @@
 
       if (currentPose !== 'spin' && vrmWrapper) {
         vrmWrapper.rotation.y += (0 - vrmWrapper.rotation.y) * alpha;
+      }
+      if (currentPose !== 'lie' && vrmWrapper) {
+        vrmWrapper.rotation.x += (0 - vrmWrapper.rotation.x) * alpha;
       }
       if (vrmWrapper) {
         vrmWrapper.position.y += (wrapperY - vrmWrapper.position.y) * alpha;
@@ -697,6 +746,30 @@
       } else if (currentPose === 'think') {
         headZ = -0.12; headX = -0.06;
         rUpArmX = -0.85; rLoArmX = -1.15;
+      } else if (currentPose === 'run') {
+        const r = t * 9.0;
+        hipY += Math.abs(Math.sin(r)) * 0.085;
+        spineX = 0.22;
+        hipRotY = Math.sin(r) * 0.14;
+        lUpLegX = Math.sin(r) * 0.90; rUpLegX = -Math.sin(r) * 0.90;
+        lLoLegX = Math.max(0, -Math.cos(r)) * 1.15; rLoLegX = Math.max(0, Math.cos(r)) * 1.15;
+        lUpArmX = -Math.sin(r) * 0.85; rUpArmX = Math.sin(r) * 0.85;
+        lLoArmX = -0.85; rLoArmX = -0.85;
+      } else if (currentPose === 'lie') {
+        hipY = 0.24;
+        fallbackRig.root.rotation.x = -Math.PI / 2;
+        lUpArmZ = 0.35; rUpArmZ = -0.35;
+      } else if (currentPose === 'jump') {
+        const j = Math.abs(Math.sin(t * 5.2));
+        hipY += j * 0.42;
+        lUpLegX = -j * 0.40; rUpLegX = -j * 0.40;
+        lLoLegX = j * 0.80; rLoLegX = j * 0.80;
+        lUpArmZ = 2.25; rUpArmZ = -2.25;
+      } else if (currentPose === 'clap') {
+        const c = Math.abs(Math.sin(t * 8.5));
+        lUpArmX = -0.75; rUpArmX = -0.75;
+        lUpArmZ = -0.25 + c * 0.18; rUpArmZ = 0.25 - c * 0.18;
+        lLoArmZ = -0.65; rLoArmZ = 0.65;
       } else if (currentPose === 'spin') {
         spinAccum += dt * 4.5;
         fallbackRig.root.rotation.y = spinAccum;
@@ -709,6 +782,9 @@
 
       if (currentPose !== 'spin') {
         fallbackRig.root.rotation.y += (0 - fallbackRig.root.rotation.y) * alpha;
+      }
+      if (currentPose !== 'lie') {
+        fallbackRig.root.rotation.x += (0 - fallbackRig.root.rotation.x) * alpha;
       }
       fallbackRig.hips.position.y += (hipY - fallbackRig.hips.position.y) * alpha;
       lerpRot(fallbackRig.hips, hipRotX, hipRotY, hipRotZ, alpha);

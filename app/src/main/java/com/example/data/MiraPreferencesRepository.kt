@@ -42,6 +42,8 @@ class MiraPreferencesRepository(private val context: Context) {
         val CUSTOM_DESCRIPTION = stringPreferencesKey("custom_description")
         val AGE_18_CONFIRMED = booleanPreferencesKey("age_18_confirmed")
         val SELECTED_CHARACTER_ID = stringPreferencesKey("selected_character_id")
+        val ACTIVE_REALISTIC_IMAGE_PATH = stringPreferencesKey("active_realistic_image_path")
+        val CUSTOM_PHOTO_PATH = stringPreferencesKey("custom_photo_path")
         val IMPORTED_CHARACTERS_JSON = stringPreferencesKey("imported_characters_json")
         val ENABLE_LIVE_SEARCH = booleanPreferencesKey("enable_live_search")
         val ENABLE_AUTO_SPEAK = booleanPreferencesKey("enable_auto_speak")
@@ -59,6 +61,9 @@ class MiraPreferencesRepository(private val context: Context) {
 
     val vrmDirectory: File
         get() = File(context.filesDir, "vrm").apply { if (!exists()) mkdirs() }
+
+    val realisticDirectory: File
+        get() = File(context.filesDir, "realistic").apply { if (!exists()) mkdirs() }
 
     val configFlow: Flow<MiraConfig> = context.miraDataStore.data.map { prefs ->
         MiraConfig(
@@ -78,7 +83,9 @@ class MiraPreferencesRepository(private val context: Context) {
             customRelationship = prefs[Keys.CUSTOM_RELATIONSHIP] ?: "",
             customDescription = prefs[Keys.CUSTOM_DESCRIPTION] ?: "",
             isAge18Confirmed = prefs[Keys.AGE_18_CONFIRMED] ?: false,
-            selectedCharacterId = prefs[Keys.SELECTED_CHARACTER_ID] ?: "builtin_mira",
+            selectedCharacterId = prefs[Keys.SELECTED_CHARACTER_ID] ?: "realistic_lia",
+            activeRealisticImagePath = prefs[Keys.ACTIVE_REALISTIC_IMAGE_PATH] ?: "",
+            customPhotoPath = prefs[Keys.CUSTOM_PHOTO_PATH] ?: "",
             importedCharacters = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]),
             enableLiveSearch = prefs[Keys.ENABLE_LIVE_SEARCH] ?: true,
             enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
@@ -198,7 +205,51 @@ class MiraPreferencesRepository(private val context: Context) {
     }
 
     suspend fun selectCharacter(characterId: String) {
-        context.miraDataStore.edit { it[Keys.SELECTED_CHARACTER_ID] = characterId }
+        context.miraDataStore.edit {
+            it[Keys.SELECTED_CHARACTER_ID] = characterId
+            it[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = ""
+        }
+    }
+
+    suspend fun setActiveRealisticImagePath(path: String) {
+        context.miraDataStore.edit {
+            it[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = path
+        }
+    }
+
+    suspend fun saveCustomPhotoFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val destFile = File(realisticDirectory, "custom_portrait_${System.currentTimeMillis()}.jpg")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: error("Could not read selected photo.")
+            if (destFile.length() < 512) {
+                destFile.delete()
+                error("Selected image file is empty.")
+            }
+            context.miraDataStore.edit { prefs ->
+                prefs[Keys.CUSTOM_PHOTO_PATH] = destFile.absolutePath
+                prefs[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = ""
+                prefs[Keys.SELECTED_CHARACTER_ID] = "realistic_custom"
+            }
+            destFile.absolutePath
+        }
+    }
+
+    suspend fun saveGeneratedLookBytes(bytes: ByteArray): File = withContext(Dispatchers.IO) {
+        // Keep last 3 generated looks only to stay storage-clean
+        realisticDirectory.listFiles()?.filter { it.name.startsWith("gen_") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(2)
+            ?.forEach { it.delete() }
+        val file = File(realisticDirectory, "gen_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(file).use { it.write(bytes) }
+        context.miraDataStore.edit {
+            it[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = file.absolutePath
+        }
+        file
     }
 
     suspend fun importVrmFromUri(uri: Uri): Result<VrmCharacterInfo> = withContext(Dispatchers.IO) {
@@ -246,7 +297,7 @@ class MiraPreferencesRepository(private val context: Context) {
                 current.removeAll { it.id == characterId }
                 prefs[Keys.IMPORTED_CHARACTERS_JSON] = encodeCharactersJson(current)
                 if (prefs[Keys.SELECTED_CHARACTER_ID] == characterId) {
-                    prefs[Keys.SELECTED_CHARACTER_ID] = "builtin_mira"
+                    prefs[Keys.SELECTED_CHARACTER_ID] = "realistic_lia"
                 }
             }
         }

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -524,8 +526,12 @@ fun LookAndFeelSubScreen(
     onSelectCharacter: (VrmCharacterInfo) -> Unit,
     onDeleteCharacter: (String) -> Unit,
     onImportVrmUri: (Uri) -> Unit,
+    onImportCustomPhotoUri: (Uri) -> Unit,
     onBack: () -> Unit
 ) {
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) onImportCustomPhotoUri(uri)
+    }
     val vrmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportVrmUri(uri)
     }
@@ -555,25 +561,27 @@ fun LookAndFeelSubScreen(
             }
         }
 
-        SubSectionCard(title = "Home character (3D / .vrm)") {
+        SubSectionCard(title = "Home character (Realistic & 3D)") {
             config.allCharacters.forEach { character ->
                 val selected = character.id == config.selectedCharacterId
+                val accent = if (character.isRealistic) RoseQuartz else LuminousCyan
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (selected) LuminousCyan.copy(alpha = 0.14f) else ElevatedGlass,
-                    border = BorderStroke(1.dp, if (selected) LuminousCyan else SubtleBorder),
+                    color = if (selected) accent.copy(alpha = 0.14f) else ElevatedGlass,
+                    border = BorderStroke(1.dp, if (selected) accent else SubtleBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectCharacter(character) }
+                        .testTag("character_option_${character.id}")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Face,
+                            imageVector = if (character.isRealistic) Icons.Rounded.AutoAwesome else Icons.Rounded.Face,
                             contentDescription = null,
-                            tint = if (selected) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -586,10 +594,26 @@ fun LookAndFeelSubScreen(
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = RoseQuartz)
                             }
                         } else if (selected) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = LuminousCyan)
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = accent)
                         }
                     }
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_pick_realistic_photo_button")
+            ) {
+                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = RoseQuartz)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("গ্যালারি থেকে নিজের ছবি দিন (Realistic Photo)", color = RoseQuartz)
             }
 
             OutlinedButton(
