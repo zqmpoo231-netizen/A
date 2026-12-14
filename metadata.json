@@ -1,0 +1,6 @@
+{
+  "name": "Mira",
+  "description": "Mira is an interactive 3D VRM AI companion and voice-controlled Android assistant with live search, customizable modes, floating orb, and hands-free device automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

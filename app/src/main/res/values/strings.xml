@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Mira</string>
+    <string name="accessibility_service_label">Mira Device Agent</string>
+    <string name="accessibility_service_description">Allows Mira to observe the screen and perform hands-free taps, scrolls, app launches, and multi-step phone tasks you request.</string>
+    <string name="orb_notification_channel_name">Mira Live Assistant</string>
+    <string name="orb_notification_title">Mira is active</string>
+    <string name="orb_notification_text">Tap the floating orb anytime to talk or give Mira a phone task.</string>
+    <string name="api_setup_title">Connect Mira to Gemini</string>
+    <string name="api_setup_subtitle">Paste your Gemini API key below to unlock live voice calls, 3D lip-sync, web search, and phone control.</string>
+    <string name="api_key_label">Gemini API Key</string>
+    <string name="api_key_placeholder">AIza...</string>
+    <string name="create_api_key_button">Create API Key in App</string>
+    <string name="verify_continue_button">Save &amp; Continue</string>
+    <string name="permissions_title">Grant Mira Permissions</string>
+    <string name="permissions_subtitle">Enable microphone, camera, floating orb, and accessibility so Mira can hear, see, and operate your phone.</string>
+    <string name="continue_to_mira">Launch Mira Stage</string>
+</resources>

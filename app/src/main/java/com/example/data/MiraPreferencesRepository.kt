@@ -1,0 +1,235 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+private val Context.miraDataStore: DataStore<Preferences> by preferencesDataStore(name = "mira_preferences")
+
+class MiraPreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val API_KEY = stringPreferencesKey("api_key")
+        val SELECTED_MODE = stringPreferencesKey("selected_mode")
+        val GF_PROMPT = stringPreferencesKey("gf_prompt")
+        val PRIVATE_18_PROMPT = stringPreferencesKey("private_18_prompt")
+        val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
+        val CUSTOM_USER_NAME = stringPreferencesKey("custom_user_name")
+        val CUSTOM_RELATIONSHIP = stringPreferencesKey("custom_relationship")
+        val CUSTOM_DESCRIPTION = stringPreferencesKey("custom_description")
+        val AGE_18_CONFIRMED = booleanPreferencesKey("age_18_confirmed")
+        val SELECTED_CHARACTER_ID = stringPreferencesKey("selected_character_id")
+        val IMPORTED_CHARACTERS_JSON = stringPreferencesKey("imported_characters_json")
+        val ENABLE_LIVE_SEARCH = booleanPreferencesKey("enable_live_search")
+        val ENABLE_AUTO_SPEAK = booleanPreferencesKey("enable_auto_speak")
+        val IS_EARPIECE_MODE = booleanPreferencesKey("is_earpiece_mode")
+        val AUTO_EARPIECE_PROXIMITY = booleanPreferencesKey("auto_earpiece_proximity")
+        val VOICE_PITCH = floatPreferencesKey("voice_pitch")
+        val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val SELECTED_MODEL = stringPreferencesKey("selected_model")
+    }
+
+    val vrmDirectory: File
+        get() = File(context.filesDir, "vrm").apply { if (!exists()) mkdirs() }
+
+    val configFlow: Flow<MiraConfig> = context.miraDataStore.data.map { prefs ->
+        MiraConfig(
+            apiKey = prefs[Keys.API_KEY] ?: "",
+            selectedMode = MiraMode.fromId(prefs[Keys.SELECTED_MODE]),
+            gfSystemPrompt = prefs[Keys.GF_PROMPT] ?: SystemPrompts.DEFAULT_GF_PROMPT,
+            private18SystemPrompt = prefs[Keys.PRIVATE_18_PROMPT] ?: SystemPrompts.DEFAULT_PRIVATE_18_PROMPT,
+            customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: SystemPrompts.DEFAULT_CUSTOM_SYSTEM_PROMPT,
+            customUserName = prefs[Keys.CUSTOM_USER_NAME] ?: "",
+            customRelationship = prefs[Keys.CUSTOM_RELATIONSHIP] ?: "",
+            customDescription = prefs[Keys.CUSTOM_DESCRIPTION] ?: "",
+            isAge18Confirmed = prefs[Keys.AGE_18_CONFIRMED] ?: false,
+            selectedCharacterId = prefs[Keys.SELECTED_CHARACTER_ID] ?: "builtin_mira",
+            importedCharacters = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]),
+            enableLiveSearch = prefs[Keys.ENABLE_LIVE_SEARCH] ?: true,
+            enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
+            isEarpieceMode = prefs[Keys.IS_EARPIECE_MODE] ?: false,
+            autoEarpieceOnProximity = prefs[Keys.AUTO_EARPIECE_PROXIMITY] ?: false,
+            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.08f,
+            voiceSpeed = prefs[Keys.VOICE_SPEED] ?: 1.0f,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            selectedModel = prefs[Keys.SELECTED_MODEL] ?: "gemini-2.5-flash"
+        )
+    }
+
+    suspend fun saveApiKey(apiKey: String) {
+        context.miraDataStore.edit { it[Keys.API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun completeOnboarding() {
+        context.miraDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = true }
+    }
+
+    suspend fun setSelectedMode(mode: MiraMode) {
+        context.miraDataStore.edit { it[Keys.SELECTED_MODE] = mode.id }
+    }
+
+    suspend fun confirmAge18(confirmed: Boolean) {
+        context.miraDataStore.edit { it[Keys.AGE_18_CONFIRMED] = confirmed }
+    }
+
+    suspend fun updateCustomModeFields(userName: String, relationship: String, description: String) {
+        context.miraDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_USER_NAME] = userName
+            prefs[Keys.CUSTOM_RELATIONSHIP] = relationship
+            prefs[Keys.CUSTOM_DESCRIPTION] = description
+        }
+    }
+
+    suspend fun updateSystemPrompt(mode: MiraMode, prompt: String) {
+        context.miraDataStore.edit { prefs ->
+            when (mode) {
+                MiraMode.GF_MODE -> prefs[Keys.GF_PROMPT] = prompt
+                MiraMode.PRIVATE_18_MODE -> prefs[Keys.PRIVATE_18_PROMPT] = prompt
+                MiraMode.CUSTOM_MODE -> prefs[Keys.CUSTOM_SYSTEM_PROMPT] = prompt
+            }
+        }
+    }
+
+    suspend fun setEarpieceMode(enabled: Boolean) {
+        context.miraDataStore.edit { it[Keys.IS_EARPIECE_MODE] = enabled }
+    }
+
+    suspend fun setAutoEarpieceOnProximity(enabled: Boolean) {
+        context.miraDataStore.edit { it[Keys.AUTO_EARPIECE_PROXIMITY] = enabled }
+    }
+
+    suspend fun updateVoiceAndSearchSettings(
+        enableLiveSearch: Boolean,
+        enableAutoSpeak: Boolean,
+        voicePitch: Float,
+        voiceSpeed: Float,
+        selectedModel: String
+    ) {
+        context.miraDataStore.edit { prefs ->
+            prefs[Keys.ENABLE_LIVE_SEARCH] = enableLiveSearch
+            prefs[Keys.ENABLE_AUTO_SPEAK] = enableAutoSpeak
+            prefs[Keys.VOICE_PITCH] = voicePitch
+            prefs[Keys.VOICE_SPEED] = voiceSpeed
+            prefs[Keys.SELECTED_MODEL] = selectedModel
+        }
+    }
+
+    suspend fun selectCharacter(characterId: String) {
+        context.miraDataStore.edit { it[Keys.SELECTED_CHARACTER_ID] = characterId }
+    }
+
+    suspend fun importVrmFromUri(uri: Uri): Result<VrmCharacterInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val originalName = queryDisplayName(uri) ?: "character_${System.currentTimeMillis()}.vrm"
+            val displayName = originalName.removeSuffix(".vrm").removeSuffix(".VRM")
+            val id = "vrm_${UUID.randomUUID().toString().take(8)}"
+            val safeFileName = "$id.vrm"
+            val destFile = File(vrmDirectory, safeFileName)
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: error("Could not open selected VRM file.")
+
+            if (destFile.length() < 1024) {
+                destFile.delete()
+                error("Selected file is empty or invalid.")
+            }
+
+            val newChar = VrmCharacterInfo(
+                id = id,
+                displayName = displayName,
+                fileName = safeFileName,
+                isBuiltIn = false
+            )
+
+            context.miraDataStore.edit { prefs ->
+                val current = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]).toMutableList()
+                current.add(newChar)
+                prefs[Keys.IMPORTED_CHARACTERS_JSON] = encodeCharactersJson(current)
+                prefs[Keys.SELECTED_CHARACTER_ID] = newChar.id
+            }
+            newChar
+        }
+    }
+
+    suspend fun deleteImportedCharacter(characterId: String) = withContext(Dispatchers.IO) {
+        context.miraDataStore.edit { prefs ->
+            val current = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]).toMutableList()
+            val target = current.firstOrNull { it.id == characterId }
+            if (target != null) {
+                File(vrmDirectory, target.fileName).delete()
+                current.removeAll { it.id == characterId }
+                prefs[Keys.IMPORTED_CHARACTERS_JSON] = encodeCharactersJson(current)
+                if (prefs[Keys.SELECTED_CHARACTER_ID] == characterId) {
+                    prefs[Keys.SELECTED_CHARACTER_ID] = "builtin_mira"
+                }
+            }
+        }
+    }
+
+    fun getVrmFile(fileName: String): File? {
+        if (fileName.isBlank()) return null
+        val file = File(vrmDirectory, fileName)
+        return if (file.exists()) file else null
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0 && cursor.moveToFirst()) cursor.getString(nameIdx) else null
+        }
+    }
+
+    private fun parseCharactersJson(jsonStr: String?): List<VrmCharacterInfo> {
+        if (jsonStr.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(jsonStr)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        VrmCharacterInfo(
+                            id = obj.getString("id"),
+                            displayName = obj.getString("displayName"),
+                            fileName = obj.getString("fileName"),
+                            isBuiltIn = false
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeCharactersJson(list: List<VrmCharacterInfo>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("displayName", item.displayName)
+                    put("fileName", item.fileName)
+                }
+            )
+        }
+        return arr.toString()
+    }
+}

@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+        "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.2/lib/three-vrm.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+<script type="module">
+  import * as THREE from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+  import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+  const scene = new THREE.Scene();
+
+  const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.1, 40);
+  camera.position.set(0, 1.35, 3.15);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  document.body.appendChild(renderer.domElement);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, 1.08, 0);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.minDistance = 1.4;
+  controls.maxDistance = 5.0;
+  controls.maxPolarAngle = Math.PI * 0.62;
+  controls.minPolarAngle = Math.PI * 0.25;
+  controls.update();
+
+  // Studio Lighting
+  const ambientLight = new THREE.AmbientLight(0xd9d4ff, 1.15);
+  scene.add(ambientLight);
+
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
+  keyLight.position.set(1.8, 2.8, 2.5);
+  scene.add(keyLight);
+
+  const rimCyan = new THREE.DirectionalLight(0x4ee8ff, 1.1);
+  rimCyan.position.set(-2.2, 1.8, -1.6);
+  scene.add(rimCyan);
+
+  const rimRose = new THREE.DirectionalLight(0xff7eb6, 0.85);
+  rimRose.position.set(2.2, 1.4, -1.8);
+  scene.add(rimRose);
+
+  // Glowing Stage Disc
+  const ringGeo = new THREE.RingGeometry(0.46, 0.50, 64);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x4ee8ff, side: THREE.DoubleSide, transparent: true, opacity: 0.45 });
+  const stageRing = new THREE.Mesh(ringGeo, ringMat);
+  stageRing.rotation.x = -Math.PI / 2;
+  stageRing.position.y = 0.005;
+  scene.add(stageRing);
+
+  const innerDiscGeo = new THREE.CircleGeometry(0.46, 64);
+  const innerDiscMat = new THREE.MeshBasicMaterial({ color: 0x1a1236, side: THREE.DoubleSide, transparent: true, opacity: 0.35 });
+  const innerDisc = new THREE.Mesh(innerDiscGeo, innerDiscMat);
+  innerDisc.rotation.x = -Math.PI / 2;
+  innerDisc.position.y = 0.002;
+  scene.add(innerDisc);
+
+  // State
+  let currentVrm = null;
+  let fallbackRig = null;
+  let currentPose = 'idle';
+  let currentExpression = 'neutral';
+  let isTalking = false;
+  let talkIntensity = 0.7;
+  let blinkTimer = 0;
+  let nextBlink = 3.2;
+  let spinAccum = 0;
+  const clock = new THREE.Clock();
+
+  function notifyAndroid(status, message) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.onVrmStatus === 'function') {
+      window.AndroidBridge.onVrmStatus(status, message || '');
+    }
+  }
+
+  // Stylized Built-In 3D Humanoid Fallback Rig
+  function createFallbackAvatar() {
+    const root = new THREE.Group();
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe0d2, roughness: 0.55 });
+    const dressMat = new THREE.MeshStandardMaterial({ color: 0x261c47, roughness: 0.4, metalness: 0.2 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: 0x4ee8ff, emissive: 0x165e73, roughness: 0.25 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x1e1633, roughness: 0.45 });
+    const roseMat = new THREE.MeshStandardMaterial({ color: 0xff7eb6, emissive: 0x551836, roughness: 0.3 });
+
+    const hips = new THREE.Group();
+    hips.position.y = 0.92;
+    root.add(hips);
+
+    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.16, 20), dressMat);
+    hips.add(pelvis);
+
+    const spine = new THREE.Group();
+    spine.position.y = 0.10;
+    hips.add(spine);
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.34, 20), dressMat);
+    torso.position.y = 0.17;
+    spine.add(torso);
+
+    const coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.045, 0), accentMat);
+    coreGem.position.set(0, 0.24, 0.125);
+    spine.add(coreGem);
+
+    const neck = new THREE.Group();
+    neck.position.y = 0.37;
+    spine.add(neck);
+
+    const head = new THREE.Group();
+    head.position.y = 0.05;
+    neck.add(head);
+
+    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.135, 28, 24), skinMat);
+    cranium.position.y = 0.11;
+    head.add(cranium);
+
+    // Hair cap + side locks
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.144, 24, 20, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+    hairCap.position.y = 0.12;
+    hairCap.rotation.x = -0.15;
+    head.add(hairCap);
+
+    const hairBack = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.34, 16), hairMat);
+    hairBack.position.set(0, 0.03, -0.08);
+    hairBack.rotation.x = 0.18;
+    head.add(hairBack);
+
+    const eyeGeo = new THREE.SphereGeometry(0.018, 12, 12);
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x4ee8ff, emissive: 0x2299b5 });
+    const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+    leftEye.position.set(-0.048, 0.115, 0.12);
+    const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
+    rightEye.position.set(0.048, 0.115, 0.12);
+    head.add(leftEye, rightEye);
+
+    const mouthMesh = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.012, 0.015), roseMat);
+    mouthMesh.position.set(0, 0.055, 0.124);
+    head.add(mouthMesh);
+
+    function makeLimb(rTop, rBot, len, mat) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 14), mat);
+      m.position.y = -len / 2;
+      return m;
+    }
+
+    const leftUpperArm = new THREE.Group();
+    leftUpperArm.position.set(-0.18, 0.32, 0);
+    leftUpperArm.add(makeLimb(0.042, 0.035, 0.24, skinMat));
+    const leftLowerArm = new THREE.Group();
+    leftLowerArm.position.y = -0.24;
+    leftLowerArm.add(makeLimb(0.034, 0.026, 0.23, skinMat));
+    leftUpperArm.add(leftLowerArm);
+    spine.add(leftUpperArm);
+
+    const rightUpperArm = new THREE.Group();
+    rightUpperArm.position.set(0.18, 0.32, 0);
+    rightUpperArm.add(makeLimb(0.042, 0.035, 0.24, skinMat));
+    const rightLowerArm = new THREE.Group();
+    rightLowerArm.position.y = -0.24;
+    rightLowerArm.add(makeLimb(0.034, 0.026, 0.23, skinMat));
+    rightUpperArm.add(rightLowerArm);
+    spine.add(rightUpperArm);
+
+    const leftUpperLeg = new THREE.Group();
+    leftUpperLeg.position.set(-0.075, -0.04, 0);
+    leftUpperLeg.add(makeLimb(0.058, 0.045, 0.42, skinMat));
+    const leftLowerLeg = new THREE.Group();
+    leftLowerLeg.position.y = -0.42;
+    leftLowerLeg.add(makeLimb(0.044, 0.034, 0.42, dressMat));
+    leftUpperLeg.add(leftLowerLeg);
+    hips.add(leftUpperLeg);
+
+    const rightUpperLeg = new THREE.Group();
+    rightUpperLeg.position.set(0.075, -0.04, 0);
+    rightUpperLeg.add(makeLimb(0.058, 0.045, 0.42, skinMat));
+    const rightLowerLeg = new THREE.Group();
+    rightLowerLeg.position.y = -0.42;
+    rightLowerLeg.add(makeLimb(0.044, 0.034, 0.42, dressMat));
+    rightUpperLeg.add(rightLowerLeg);
+    hips.add(rightUpperLeg);
+
+    scene.add(root);
+
+    return {
+      root,
+      hips,
+      spine,
+      head,
+      leftEye,
+      rightEye,
+      mouthMesh,
+      leftUpperArm,
+      leftLowerArm,
+      rightUpperArm,
+      rightLowerArm,
+      leftUpperLeg,
+      leftLowerLeg,
+      rightUpperLeg,
+      rightLowerLeg
+    };
+  }
+
+  fallbackRig = createFallbackAvatar();
+  notifyAndroid('fallback_ready', 'Built-in 3D Mira ready');
+
+  const loader = new GLTFLoader();
+  loader.register((parser) => new VRMLoaderPlugin(parser));
+
+  window.loadVrm = function(vrmUrl) {
+    if (!vrmUrl) {
+      if (currentVrm) {
+        scene.remove(currentVrm.scene);
+        VRMUtils.deepDispose(currentVrm.scene);
+        currentVrm = null;
+      }
+      if (fallbackRig) fallbackRig.root.visible = true;
+      notifyAndroid('fallback_ready', 'Built-in 3D Mira active');
+      return;
+    }
+
+    notifyAndroid('loading', 'Loading 3D VRM character...');
+    loader.load(
+      vrmUrl,
+      (gltf) => {
+        const vrm = gltf.userData.vrm;
+        if (!vrm) {
+          notifyAndroid('error', 'Invalid VRM file');
+          return;
+        }
+        if (currentVrm) {
+          scene.remove(currentVrm.scene);
+          VRMUtils.deepDispose(currentVrm.scene);
+        }
+        VRMUtils.removeUnnecessaryVertices(gltf.scene);
+        VRMUtils.removeUnnecessaryJoints(gltf.scene);
+        VRMUtils.rotateVRM0(vrm);
+
+        vrm.scene.traverse((obj) => {
+          obj.frustumCulled = false;
+        });
+
+        currentVrm = vrm;
+        scene.add(vrm.scene);
+        if (fallbackRig) fallbackRig.root.visible = false;
+        notifyAndroid('vrm_ready', 'VRM loaded');
+      },
+      undefined,
+      (err) => {
+        console.error(err);
+        if (fallbackRig) fallbackRig.root.visible = true;
+        notifyAndroid('error', (err && err.message) ? err.message : 'Failed to load VRM');
+      }
+    );
+  };
+
+  window.setPose = function(pose) {
+    currentPose = (pose || 'idle').toLowerCase();
+    if (currentPose === 'spin') spinAccum = 0;
+  };
+
+  window.setExpression = function(expr) {
+    currentExpression = (expr || 'neutral').toLowerCase();
+  };
+
+  window.setTalking = function(talking, intensity) {
+    isTalking = !!talking;
+    if (typeof intensity === 'number') talkIntensity = intensity;
+  };
+
+  function lerpRot(bone, x, y, z, alpha) {
+    if (!bone) return;
+    bone.rotation.x += (x - bone.rotation.x) * alpha;
+    bone.rotation.y += (y - bone.rotation.y) * alpha;
+    bone.rotation.z += (z - bone.rotation.z) * alpha;
+  }
+
+  function applyPoseTargets(t, dt, alpha, getBone, hipsNode, rootNode, isVrmModel) {
+    // VRM 1.0 normalized T-pose arms stick out horizontally (z ~ +/-1.25 rad to rest down)
+    const armSign = isVrmModel ? 1 : -1;
+    const armRestZ = isVrmModel ? 1.18 : 0.16;
+
+    let hipY = isVrmModel ? 0.94 : 0.92;
+    let hipRotX = 0, hipRotY = 0, hipRotZ = 0;
+    let spineX = 0, spineY = 0, spineZ = 0;
+    let headX = Math.sin(t * 0.9) * 0.03, headY = Math.sin(t * 0.6) * 0.05, headZ = 0;
+
+    let lUpArmX = 0, lUpArmY = 0, lUpArmZ = armRestZ;
+    let lLoArmX = 0, lLoArmY = 0, lLoArmZ = 0.15;
+    let rUpArmX = 0, rUpArmY = 0, rUpArmZ = -armRestZ;
+    let rLoArmX = 0, rLoArmY = 0, rLoArmZ = -0.15;
+
+    let lUpLegX = 0, lLoLegX = 0;
+    let rUpLegX = 0, rLoLegX = 0;
+
+    const breathe = Math.sin(t * 2.1) * 0.02;
+    spineX += breathe;
+
+    if (currentPose === 'idle' || currentPose === 'stand') {
+      lUpArmZ = armRestZ + Math.sin(t * 1.4) * 0.03;
+      rUpArmZ = -armRestZ - Math.sin(t * 1.4) * 0.03;
+      hipRotY = Math.sin(t * 0.7) * 0.04;
+    } else if (currentPose === 'talk') {
+      lUpArmX = -0.35 + Math.sin(t * 4.2) * 0.16;
+      lUpArmZ = armRestZ * 0.72;
+      lLoArmX = -0.55 + Math.cos(t * 4.5) * 0.18;
+      rUpArmX = -0.4 + Math.cos(t * 3.8) * 0.18;
+      rUpArmZ = -armRestZ * 0.72;
+      rLoArmX = -0.6 + Math.sin(t * 4.1) * 0.2;
+      headX = Math.sin(t * 3.4) * 0.07;
+      headY = Math.cos(t * 2.2) * 0.09;
+    } else if (currentPose === 'sit') {
+      hipY = isVrmModel ? 0.54 : 0.52;
+      lUpLegX = isVrmModel ? 1.35 : -1.35;
+      rUpLegX = isVrmModel ? 1.35 : -1.35;
+      lLoLegX = isVrmModel ? -1.35 : 1.35;
+      rLoLegX = isVrmModel ? -1.35 : 1.35;
+      lUpArmX = isVrmModel ? 0.35 : -0.35;
+      rUpArmX = isVrmModel ? 0.35 : -0.35;
+      lUpArmZ = armRestZ * 0.85;
+      rUpArmZ = -armRestZ * 0.85;
+      spineX = isVrmModel ? -0.06 : 0.06;
+    } else if (currentPose === 'walk') {
+      const w = t * 5.2;
+      hipY += Math.abs(Math.sin(w)) * 0.04;
+      hipRotY = Math.sin(w) * 0.08;
+      lUpLegX = Math.sin(w) * 0.55;
+      rUpLegX = -Math.sin(w) * 0.55;
+      lLoLegX = Math.max(0, -Math.cos(w)) * 0.65 * (isVrmModel ? -1 : 1);
+      rLoLegX = Math.max(0, Math.cos(w)) * 0.65 * (isVrmModel ? -1 : 1);
+      lUpArmX = -Math.sin(w) * 0.45;
+      rUpArmX = Math.sin(w) * 0.45;
+      lUpArmZ = armRestZ * 0.92;
+      rUpArmZ = -armRestZ * 0.92;
+    } else if (currentPose === 'dance') {
+      const d = t * 6.0;
+      hipY += Math.abs(Math.sin(d)) * 0.06;
+      hipRotZ = Math.sin(d * 0.5) * 0.14;
+      hipRotY = Math.sin(d * 0.5) * 0.22;
+      spineZ = -Math.sin(d * 0.5) * 0.12;
+      headZ = Math.sin(d * 0.5) * 0.14;
+      headX = Math.sin(d) * 0.08;
+      lUpArmZ = (isVrmModel ? -0.35 : 2.15) + Math.sin(d) * 0.35;
+      rUpArmZ = (isVrmModel ? 0.35 : -2.15) - Math.cos(d) * 0.35;
+      lLoArmZ = 0.65 + Math.cos(d) * 0.3;
+      rLoArmZ = -0.65 - Math.sin(d) * 0.3;
+      lUpLegX = Math.sin(d * 0.5) * 0.25;
+      rUpLegX = -Math.sin(d * 0.5) * 0.25;
+    } else if (currentPose === 'wave') {
+      rUpArmZ = isVrmModel ? -0.15 : -2.35;
+      rUpArmX = isVrmModel ? 0.2 : -0.2;
+      rLoArmZ = -0.75 + Math.sin(t * 7.5) * 0.35;
+      headZ = 0.09;
+      lUpArmZ = armRestZ;
+    } else if (currentPose === 'shy') {
+      headZ = 0.14;
+      headX = isVrmModel ? 0.12 : 0.12;
+      lUpArmX = isVrmModel ? 0.5 : -0.5;
+      rUpArmX = isVrmModel ? 0.5 : -0.5;
+      lUpArmZ = armRestZ * 0.62;
+      rUpArmZ = -armRestZ * 0.62;
+      lLoArmZ = -0.5;
+      rLoArmZ = 0.5;
+    } else if (currentPose === 'think') {
+      headZ = -0.12;
+      headX = -0.06;
+      rUpArmX = isVrmModel ? 0.85 : -0.85;
+      rUpArmZ = -armRestZ * 0.45;
+      rLoArmX = isVrmModel ? 1.15 : -1.15;
+    } else if (currentPose === 'spin') {
+      spinAccum += dt * 4.2;
+      if (rootNode) {
+        rootNode.rotation.y = spinAccum;
+        if (spinAccum >= Math.PI * 2) {
+          rootNode.rotation.y = 0;
+          currentPose = 'idle';
+        }
+      }
+      lUpArmZ = armRestZ * 0.65;
+      rUpArmZ = -armRestZ * 0.65;
+    }
+
+    if (currentPose !== 'spin' && rootNode) {
+      rootNode.rotation.y += (0 - rootNode.rotation.y) * alpha;
+    }
+
+    if (hipsNode && !isVrmModel) {
+      hipsNode.position.y += (hipY - hipsNode.position.y) * alpha;
+    } else if (hipsNode && isVrmModel && currentPose === 'sit') {
+      hipsNode.position.y += ((hipY - 0.94) - hipsNode.position.y) * alpha;
+    } else if (hipsNode && isVrmModel) {
+      hipsNode.position.y += (0 - hipsNode.position.y) * alpha;
+    }
+
+    lerpRot(hipsNode, hipRotX, hipRotY, hipRotZ, alpha);
+    lerpRot(getBone('spine'), spineX, spineY, spineZ, alpha);
+    lerpRot(getBone('head'), headX, headY, headZ, alpha);
+
+    lerpRot(getBone('leftUpperArm'), lUpArmX, lUpArmY, lUpArmZ, alpha);
+    lerpRot(getBone('leftLowerArm'), lLoArmX, lLoArmY, lLoArmZ, alpha);
+    lerpRot(getBone('rightUpperArm'), rUpArmX, rUpArmY, rUpArmZ, alpha);
+    lerpRot(getBone('rightLowerArm'), rLoArmX, rLoArmY, rLoArmZ, alpha);
+
+    lerpRot(getBone('leftUpperLeg'), lUpLegX, 0, 0, alpha);
+    lerpRot(getBone('leftLowerLeg'), lLoLegX, 0, 0, alpha);
+    lerpRot(getBone('rightUpperLeg'), rUpLegX, 0, 0, alpha);
+    lerpRot(getBone('rightLowerLeg'), rLoLegX, 0, 0, alpha);
+  }
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const t = clock.elapsedTime;
+    const alpha = Math.min(1, dt * 8.0);
+
+    stageRing.rotation.z = t * 0.25;
+
+    // Blink logic
+    blinkTimer += dt;
+    let blinkVal = 0;
+    if (blinkTimer > nextBlink) {
+      const p = (blinkTimer - nextBlink) / 0.16;
+      if (p < 1) {
+        blinkVal = Math.sin(p * Math.PI);
+      } else {
+        blinkTimer = 0;
+        nextBlink = 2.4 + Math.random() * 3.0;
+      }
+    }
+
+    // Lip-sync vowel weights
+    const talkPulse = isTalking
+      ? (0.35 + 0.65 * Math.abs(Math.sin(t * 14.5) * Math.cos(t * 6.3))) * talkIntensity
+      : 0;
+    const aa = isTalking ? talkPulse * (0.5 + 0.5 * Math.max(0, Math.sin(t * 9.0))) : 0;
+    const oh = isTalking ? talkPulse * Math.max(0, Math.sin(t * 7.0 + 1.8)) * 0.65 : 0;
+    const ih = isTalking ? talkPulse * Math.max(0, Math.cos(t * 11.0)) * 0.55 : 0;
+
+    if (currentVrm) {
+      applyPoseTargets(
+        t,
+        dt,
+        alpha,
+        (name) => currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode(name) : null,
+        currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode('hips') : null,
+        currentVrm.scene,
+        true
+      );
+
+      if (currentVrm.expressionManager) {
+        const em = currentVrm.expressionManager;
+        em.setValue('blink', blinkVal);
+        em.setValue('aa', aa);
+        em.setValue('oh', oh);
+        em.setValue('ih', ih);
+        em.setValue('happy', currentExpression === 'happy' ? 0.85 : 0);
+        em.setValue('relaxed', currentExpression === 'relaxed' ? 0.8 : 0);
+        em.setValue('surprised', currentExpression === 'surprised' ? 0.85 : 0);
+        em.setValue('angry', currentExpression === 'angry' ? 0.75 : 0);
+        em.setValue('sad', currentExpression === 'sad' ? 0.75 : 0);
+      }
+      currentVrm.update(dt);
+    } else if (fallbackRig) {
+      applyPoseTargets(
+        t,
+        dt,
+        alpha,
+        (name) => fallbackRig[name] || null,
+        fallbackRig.hips,
+        fallbackRig.root,
+        false
+      );
+      const eyeScaleY = Math.max(0.1, 1.0 - blinkVal * 0.9);
+      fallbackRig.leftEye.scale.y = eyeScaleY;
+      fallbackRig.rightEye.scale.y = eyeScaleY;
+      fallbackRig.mouthMesh.scale.y = 1.0 + aa * 3.2;
+      fallbackRig.mouthMesh.scale.x = 1.0 + oh * 0.45;
+    }
+
+    controls.update();
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  animate();
+</script>
+</body>
+</html>
