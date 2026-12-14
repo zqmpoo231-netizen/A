@@ -275,24 +275,32 @@ Rules:
             buildString {
                 appendLine("\n[RECENT CONVERSATION MEMORY BEFORE THIS CALL]")
                 recentMessages.takeLast(10).forEach { msg ->
-                    val speaker = if (msg.isUser) "User" else "Mira"
+                    val speaker = if (msg.isUser) "User" else config.assistantName.ifBlank { "Mira" }
                     appendLine("$speaker: ${msg.text.take(180)}")
                 }
             }
         } else ""
+
+        val nameAndLanguageBlock = """
+[IDENTITY & LANGUAGE RULES — MANDATORY]
+- Your name is ${config.assistantName.ifBlank { "Mira" }}.
+- ${config.selectedLanguage.promptRule}
+- Understand ONLY Bengali or Hindi speech/text. Do NOT switch to English or Banglish/Hinglish.
+- Response length preference: ${config.responseStyle.instruction}
+"""
 
         val callStyleBlock = if (isLiveVoiceCall) {
             """
 [LIVE VOICE CALL MODE]
 You are currently on a real-time live voice call with the user!
 - Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
-- Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs ("hehe", "umm"), pauses, and warm phrasing.
+- Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs, pauses, and warm phrasing.
 - Call the `set_avatar_pose`, `run_phone_task`, or `save_memory` tools whenever needed without breaking flow.
 """
         } else {
             EMBODIMENT_AND_TOOL_DIRECTIVE
         }
 
-        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer$memoryBlock$recentContextBlock\n\n$callStyleBlock"
+        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer\n$nameAndLanguageBlock$memoryBlock$recentContextBlock\n\n$callStyleBlock"
     }
 }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Favorite
@@ -32,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,12 +58,13 @@ import androidx.compose.ui.unit.dp
 import com.example.data.MiraConfig
 import com.example.data.MiraMode
 import com.example.ui.theme.ElevatedGlass
+import com.example.ui.theme.LiaGlowViolet
+import com.example.ui.theme.LiaViolet
 import com.example.ui.theme.LuminousCyan
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianNight
 import com.example.ui.theme.RoseQuartz
 import com.example.ui.theme.SubtleBorder
-import com.example.ui.theme.VelvetViolet
 
 @Composable
 fun ModesScreen(
@@ -68,8 +72,10 @@ fun ModesScreen(
     onSelectMode: (MiraMode) -> Unit,
     onConfirmAge18: (Boolean) -> Unit,
     onSaveCustomFields: (userName: String, relationship: String, description: String) -> Unit,
-    onSaveSystemPrompt: (MiraMode, String) -> Unit
+    onSaveSystemPrompt: (MiraMode, String) -> Unit,
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
     var showAgeDialog by remember { mutableStateOf(false) }
 
     var customName by remember(config.customUserName) { mutableStateOf(config.customUserName) }
@@ -106,7 +112,7 @@ fun ModesScreen(
                         showAgeDialog = false
                         onConfirmAge18(true)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = VelvetViolet)
+                    colors = ButtonDefaults.buttonColors(containerColor = LiaViolet)
                 ) {
                     Text("হ্যাঁ, আমি ১৮+")
                 }
@@ -122,26 +128,50 @@ fun ModesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianNight)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
             modifier = Modifier.widthIn(max = 580.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "মিরার মোড সমূহ",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = "মিরার ব্যক্তিত্ব ও কথাবার্তার ধরন এখান থেকে বেছে নিন বা কাস্টম মোডে নিজের মতো সাজিয়ে নিন।",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MidnightSurface,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("modes_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = "Personality & Modes",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "মিরার ব্যক্তিত্ব ও কথা বলার ধরন বেছে নিন",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             // 1. GF Mode
             ModeCard(
@@ -159,7 +189,7 @@ fun ModesScreen(
                 title = "Private Mode (18+)",
                 subtitle = "১৮+ প্রাপ্তবয়স্কদের জন্য ফ্লার্টিং ও প্রাইভেট বিনোদন মোড",
                 icon = Icons.Rounded.Lock,
-                accentColor = VelvetViolet,
+                accentColor = LiaGlowViolet,
                 isSelected = config.selectedMode == MiraMode.PRIVATE_18_MODE,
                 tag = "mode_card_private_18",
                 onClick = {
@@ -200,7 +230,6 @@ fun ModesScreen(
                             color = LuminousCyan
                         )
 
-                        // Box 1: User's Name
                         OutlinedTextField(
                             value = customName,
                             onValueChange = { customName = it },
@@ -217,7 +246,6 @@ fun ModesScreen(
                                 .testTag("custom_name_input")
                         )
 
-                        // Box 2: Relationship
                         OutlinedTextField(
                             value = customRelation,
                             onValueChange = { customRelation = it },
@@ -234,7 +262,6 @@ fun ModesScreen(
                                 .testTag("custom_relationship_input")
                         )
 
-                        // Box 3: Full Description / Big Prompt
                         OutlinedTextField(
                             value = customDesc,
                             onValueChange = { customDesc = it },
@@ -272,7 +299,7 @@ fun ModesScreen(
                 }
             }
 
-            // Dedicated System Prompts Editor (for GF, 18+ Private, Custom system prompts)
+            // Dedicated System Prompts Editor (GF, 18+ Private, Custom)
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MidnightSurface,
@@ -295,7 +322,7 @@ fun ModesScreen(
                             Icon(
                                 imageVector = Icons.Rounded.EditNote,
                                 contentDescription = null,
-                                tint = VelvetViolet
+                                tint = LiaGlowViolet
                             )
                             Column {
                                 Text(

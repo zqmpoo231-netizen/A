@@ -183,8 +183,9 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
 
     fun speak(
         text: String,
-        pitch: Float = 1.15f,
-        speed: Float = 1.02f,
+        pitch: Float = 1.12f,
+        speed: Float = 1.0f,
+        languageTag: String = "bn-BD",
         onDone: (() -> Unit)? = null
     ) {
         if (!ttsReady || text.isBlank()) {
@@ -194,11 +195,12 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
         onSpeakDoneCallback = onDone
         applyAudioRouting(_isEarpieceActive.value)
 
-        val hasBengali = text.any { it in '\u0980'..'\u09FF' }
-        val targetLocale = if (hasBengali) Locale.forLanguageTag("bn-BD") else Locale.US
+        val isHindi = languageTag.startsWith("hi", ignoreCase = true) ||
+            text.any { it in '\u0900'..'\u097F' }
+        val targetLocale = if (isHindi) Locale.forLanguageTag("hi-IN") else Locale.forLanguageTag("bn-BD")
         val langResult = tts?.setLanguage(targetLocale)
         if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.setLanguage(Locale.US)
+            tts?.setLanguage(Locale.forLanguageTag("bn-IN"))
         }
 
         // Prefer a sweet female voice if available in device TTS voices
@@ -209,6 +211,7 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
                     (v.name.contains("female", true) ||
                         v.name.contains("-f-", true) ||
                         v.name.contains("bn-bd-x-ban", true) ||
+                        v.name.contains("hi-in-x-hia", true) ||
                         v.name.contains("sfg", true))
             }
             if (femaleVoice != null) tts?.voice = femaleVoice
@@ -230,7 +233,11 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
     }
 
-    fun playPcm24k(pcmBytes: ByteArray, onDone: (() -> Unit)? = null) {
+    fun playPcm24k(
+        pcmBytes: ByteArray,
+        volume: Float = 0.9f,
+        onDone: (() -> Unit)? = null
+    ) {
         if (pcmBytes.isEmpty()) {
             onDone?.invoke()
             return
@@ -271,10 +278,11 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(format)
-                    .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
+                    .setBufferSizeInBytes(maxOf(minBuf * 3, 32768))
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
                 pcmTrack = track
+                track.setVolume(volume.coerceIn(0.2f, 1.0f))
                 track.play()
 
                 var offset = 0

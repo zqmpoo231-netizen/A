@@ -17,10 +17,14 @@ import com.example.data.AvatarPose
 import com.example.data.ChatMessage
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
+import com.example.data.MiraLanguage
 import com.example.data.MiraMemoryManager
 import com.example.data.MiraMode
+import com.example.data.MiraOrbStyle
 import com.example.data.MiraPreferencesRepository
+import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
+import com.example.data.MiraThemeStyle
 import com.example.data.SystemPrompts
 import com.example.data.VrmCharacterInfo
 import com.example.overlay.MiraOrbService
@@ -86,6 +90,9 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _cameraVisionEnabled = MutableStateFlow(false)
     val cameraVisionEnabled: StateFlow<Boolean> = _cameraVisionEnabled.asStateFlow()
 
+    private val _previewingVoice = MutableStateFlow<MiraSweetVoice?>(null)
+    val previewingVoice: StateFlow<MiraSweetVoice?> = _previewingVoice.asStateFlow()
+
     private val _isContinuousFallbackCall = MutableStateFlow(false)
     private var activeCameraProvider: (() -> Bitmap?)? = null
 
@@ -139,7 +146,11 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     _isContinuousFallbackCall.value = true
                     _statusBanner.value = null
                     val cfg = config.value
-                    speakWithSweetFallback(cfg, "হ্যালো জান! কেমন আছো? কথা বলো, আমি শুনছি।") {
+                    val greeting = when (cfg.selectedLanguage) {
+                        MiraLanguage.BENGALI -> "হ্যালো জান! কেমন আছো? কথা বলো, আমি শুনছি।"
+                        MiraLanguage.HINDI -> "हेलो जान! कैसे हो? बोलो, मैं सुन रही हूँ।"
+                    }
+                    speakWithSweetFallback(cfg, greeting) {
                         if (_isContinuousFallbackCall.value) {
                             startContinuousFallbackTurn()
                         }
@@ -336,8 +347,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 preferredLiveModels = preferredLive,
                 systemPrompt = systemPrompt,
                 voiceName = cfg.sweetVoice.apiVoiceName,
+                language = cfg.selectedLanguage,
                 enableSearch = cfg.enableLiveSearch,
-                earpieceMode = cfg.isEarpieceMode
+                earpieceMode = cfg.isEarpieceMode,
+                voiceVolume = cfg.voiceVolume
             )
         }
     }
@@ -371,8 +384,9 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        val langTag = config.value.selectedLanguage.bcp47
         voiceManager.startListening(
-            languageTag = "bn-BD",
+            languageTag = langTag,
             onResult = { spoken ->
                 if (_isContinuousFallbackCall.value) {
                     sendMessageInternal(
@@ -539,7 +553,12 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             model = preferred
         ) { summary ->
             if (cfg.enableAutoSpeak && !isLiveCallActive.value) {
-                voiceManager.speak(summary, cfg.voicePitch, cfg.voiceSpeed)
+                voiceManager.speak(
+                    text = summary,
+                    pitch = cfg.voicePitch,
+                    speed = cfg.voiceSpeed,
+                    languageTag = cfg.selectedLanguage.bcp47
+                )
             }
         }
     }
@@ -583,8 +602,86 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     fun setSweetVoice(voice: MiraSweetVoice) {
         viewModelScope.launch {
             repo.setSweetVoice(voice)
-            _statusBanner.value = "কণ্ঠ পরিবর্তন হয়েছে: ${voice.displayTitle}"
         }
+    }
+
+    fun previewSweetVoice(voice: MiraSweetVoice) {
+        if (_previewingVoice.value == voice) {
+            voiceManager.stopSpeaking()
+            _previewingVoice.value = null
+            return
+        }
+        val cfg = config.value
+        val name = cfg.assistantName.ifBlank { "Mira" }
+        val sampleLine = when (cfg.selectedLanguage) {
+            MiraLanguage.BENGALI -> "হ্যালো! আমি $name। আমার কণ্ঠ কি তোমার ভালো লাগছে?"
+            MiraLanguage.HINDI -> "हेलो! मैं $name हूँ। मेरी आवाज़ तुम्हें कैसी लगी?"
+        }
+        voiceManager.stopSpeaking()
+        _previewingVoice.value = voice
+        viewModelScope.launch {
+            val pcm = if (cfg.apiKey.isNotBlank()) {
+                gemini.synthesizeSweetSpeech(
+                    apiKey = cfg.apiKey,
+                    text = sampleLine,
+                    voiceName = voice.apiVoiceName
+                ).getOrNull()
+            } else null
+
+            if (pcm != null && pcm.isNotEmpty()) {
+                voiceManager.playPcm24k(
+                    pcmBytes = pcm,
+                    volume = cfg.voiceVolume,
+                    onDone = {
+                        if (_previewingVoice.value == voice) _previewingVoice.value = null
+                    }
+                )
+            } else {
+                voiceManager.speak(
+                    text = sampleLine,
+                    pitch = cfg.voicePitch,
+                    speed = cfg.voiceSpeed,
+                    languageTag = cfg.selectedLanguage.bcp47,
+                    onDone = {
+                        if (_previewingVoice.value == voice) _previewingVoice.value = null
+                    }
+                )
+            }
+        }
+    }
+
+    fun setAssistantName(name: String) {
+        viewModelScope.launch { repo.setAssistantName(name) }
+    }
+
+    fun setSelectedLanguage(language: MiraLanguage) {
+        viewModelScope.launch { repo.setSelectedLanguage(language) }
+    }
+
+    fun setResponseStyle(style: MiraResponseStyle) {
+        viewModelScope.launch { repo.setResponseStyle(style) }
+    }
+
+    fun setOrbStyle(style: MiraOrbStyle) {
+        viewModelScope.launch { repo.setOrbStyle(style) }
+    }
+
+    fun setThemeStyle(style: MiraThemeStyle) {
+        viewModelScope.launch { repo.setThemeStyle(style) }
+    }
+
+    fun setReduceMotion(reduce: Boolean) {
+        viewModelScope.launch { repo.setReduceMotion(reduce) }
+    }
+
+    fun setListenOnOpen(listen: Boolean) {
+        viewModelScope.launch { repo.setListenOnOpen(listen) }
+    }
+
+    fun setVoiceVolume(volume: Float) {
+        val clamped = volume.coerceIn(0.2f, 1.0f)
+        liveCallClient.updateVoiceVolume(clamped)
+        viewModelScope.launch { repo.setVoiceVolume(clamped) }
     }
 
     fun importVrmUri(uri: Uri) {
@@ -623,7 +720,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 voiceSpeed = voiceSpeed,
                 selectedModel = selectedModel
             )
-            _statusBanner.value = "সেটিংস সেভ হয়েছে।"
         }
     }
 
@@ -633,11 +729,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         liveCallClient.updateEarpieceRouting(next)
         viewModelScope.launch {
             repo.setEarpieceMode(next)
-            _statusBanner.value = if (next) {
-                "কানের স্পিকার (Earpiece) চালু হয়েছে — ফোন কানে ধরে কথা বলুন"
-            } else {
-                "লাউডস্পিকার (Loudspeaker) চালু হয়েছে"
-            }
         }
     }
 
@@ -675,12 +766,17 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             } else null
 
             if (ttsPcm != null && ttsPcm.isNotEmpty()) {
-                voiceManager.playPcm24k(ttsPcm, onDone = onDone)
+                voiceManager.playPcm24k(
+                    pcmBytes = ttsPcm,
+                    volume = cfg.voiceVolume,
+                    onDone = onDone
+                )
             } else {
                 voiceManager.speak(
                     text = spokenText,
                     pitch = cfg.voicePitch,
                     speed = cfg.voiceSpeed,
+                    languageTag = cfg.selectedLanguage.bcp47,
                     onDone = onDone
                 )
             }

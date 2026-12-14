@@ -10,7 +10,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: transparent;
+      background: #0B091A;
       touch-action: none;
     }
     canvas {
@@ -43,30 +43,33 @@
 
     const initDims = getDims();
     const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0B091A);
+    scene.fog = new THREE.FogExp2(0x0B091A, 0.14);
 
-    const camera = new THREE.PerspectiveCamera(31, initDims.w / initDims.h, 0.1, 40);
-    camera.position.set(0, 1.32, 3.05);
+    const camera = new THREE.PerspectiveCamera(32, initDims.w / initDims.h, 0.1, 40);
+    camera.position.set(0, 1.15, 2.95);
 
+    // Opaque WebGL renderer guarantees reliable compositing on all Samsung/Mali/Adreno WebViews
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha: true,
+      alpha: false,
       powerPreference: 'high-performance'
     });
-    renderer.setClearColor(0x000000, 0);
+    renderer.setClearColor(0x0B091A, 1);
     renderer.setSize(initDims.w, initDims.h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.18;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 1.06, 0);
+    controls.target.set(0, 0.94, 0);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.enablePan = false;
-    controls.minDistance = 1.35;
-    controls.maxDistance = 4.8;
+    controls.minDistance = 1.25;
+    controls.maxDistance = 4.6;
     controls.maxPolarAngle = Math.PI * 0.62;
     controls.minPolarAngle = Math.PI * 0.22;
     controls.update();
@@ -83,39 +86,53 @@
       new ResizeObserver(() => window.forceResize()).observe(document.body);
     }
 
-    // Studio Lighting
-    const ambientLight = new THREE.AmbientLight(0xeae4ff, 1.25);
+    // Studio & Neon Rim Lighting
+    const ambientLight = new THREE.AmbientLight(0xe4dcff, 1.25);
     scene.add(ambientLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.7);
-    keyLight.position.set(1.6, 2.8, 2.6);
+    const hemiLight = new THREE.HemisphereLight(0xb998ff, 0x161130, 0.95);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.75);
+    keyLight.position.set(1.6, 2.8, 2.7);
     scene.add(keyLight);
 
-    const rimCyan = new THREE.DirectionalLight(0x4ee8ff, 1.15);
-    rimCyan.position.set(-2.2, 1.8, -1.6);
+    const rimViolet = new THREE.DirectionalLight(0x9b6bff, 1.35);
+    rimViolet.position.set(-2.2, 1.9, -1.6);
+    scene.add(rimViolet);
+
+    const rimCyan = new THREE.DirectionalLight(0x4ee8ff, 0.95);
+    rimCyan.position.set(2.1, 1.5, -1.7);
     scene.add(rimCyan);
 
-    const rimRose = new THREE.DirectionalLight(0xff7eb6, 0.95);
-    rimRose.position.set(2.2, 1.4, -1.8);
-    scene.add(rimRose);
+    // Subtle Backdrop Glow Disc behind Mira
+    const auraGeo = new THREE.CircleGeometry(1.15, 48);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: 0x3b2373,
+      transparent: true,
+      opacity: 0.22
+    });
+    const backAura = new THREE.Mesh(auraGeo, auraMat);
+    backAura.position.set(0, 1.05, -0.9);
+    scene.add(backAura);
 
-    // Glowing Stage Disc
-    const ringGeo = new THREE.RingGeometry(0.46, 0.50, 64);
-    const ringMat = new THREE.MeshBasicMaterial({ color: 0x4ee8ff, side: THREE.DoubleSide, transparent: true, opacity: 0.55 });
+    // Glowing Stage Rings
+    const ringGeo = new THREE.RingGeometry(0.45, 0.485, 64);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x9b6bff, side: THREE.DoubleSide, transparent: true, opacity: 0.65 });
     const stageRing = new THREE.Mesh(ringGeo, ringMat);
     stageRing.rotation.x = -Math.PI / 2;
     stageRing.position.y = 0.005;
     scene.add(stageRing);
 
-    const outerRingGeo = new THREE.RingGeometry(0.56, 0.575, 64);
-    const outerRingMat = new THREE.MeshBasicMaterial({ color: 0xff7eb6, side: THREE.DoubleSide, transparent: true, opacity: 0.35 });
+    const outerRingGeo = new THREE.RingGeometry(0.55, 0.568, 64);
+    const outerRingMat = new THREE.MeshBasicMaterial({ color: 0x4ee8ff, side: THREE.DoubleSide, transparent: true, opacity: 0.4 });
     const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
     outerRing.rotation.x = -Math.PI / 2;
     outerRing.position.y = 0.004;
     scene.add(outerRing);
 
-    const innerDiscGeo = new THREE.CircleGeometry(0.46, 64);
-    const innerDiscMat = new THREE.MeshBasicMaterial({ color: 0x1a1236, side: THREE.DoubleSide, transparent: true, opacity: 0.42 });
+    const innerDiscGeo = new THREE.CircleGeometry(0.45, 64);
+    const innerDiscMat = new THREE.MeshBasicMaterial({ color: 0x191236, side: THREE.DoubleSide, transparent: true, opacity: 0.65 });
     const innerDisc = new THREE.Mesh(innerDiscGeo, innerDiscMat);
     innerDisc.rotation.x = -Math.PI / 2;
     innerDisc.position.y = 0.002;
@@ -123,34 +140,34 @@
 
     // State
     let currentVrm = null;
+    let vrmWrapper = null;
     let fallbackRig = null;
     let currentPose = 'idle';
     let currentExpression = 'neutral';
     let isTalking = false;
     let talkIntensity = 0.7;
+    let reduceMotion = false;
     let blinkTimer = 0;
     let nextBlink = 3.0;
     let spinAccum = 0;
     const clock = new THREE.Clock();
 
-    // Cute Stylized Anime-Inspired Built-in 3D Mira
     function createFallbackAvatar() {
       const root = new THREE.Group();
-      const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe3d6, roughness: 0.52 });
-      const topMat = new THREE.MeshStandardMaterial({ color: 0x241942, roughness: 0.38, metalness: 0.15 });
-      const skirtMat = new THREE.MeshStandardMaterial({ color: 0x2f1f59, roughness: 0.42, metalness: 0.18 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe3d6, roughness: 0.5 });
+      const topMat = new THREE.MeshStandardMaterial({ color: 0x261a4a, roughness: 0.36, metalness: 0.16 });
+      const skirtMat = new THREE.MeshStandardMaterial({ color: 0x38236e, roughness: 0.4, metalness: 0.2 });
       const cyanMat = new THREE.MeshStandardMaterial({ color: 0x4ee8ff, emissive: 0x1a7590, roughness: 0.25 });
       const roseMat = new THREE.MeshStandardMaterial({ color: 0xff7eb6, emissive: 0x6b1d42, roughness: 0.3 });
-      const hairMat = new THREE.MeshStandardMaterial({ color: 0x211438, roughness: 0.42 });
-      const bootMat = new THREE.MeshStandardMaterial({ color: 0x18112b, roughness: 0.32, metalness: 0.25 });
+      const hairMat = new THREE.MeshStandardMaterial({ color: 0x1e1336, roughness: 0.4 });
+      const bootMat = new THREE.MeshStandardMaterial({ color: 0x160f29, roughness: 0.3, metalness: 0.25 });
       const blushMat = new THREE.MeshBasicMaterial({ color: 0xff8cb8, transparent: true, opacity: 0.45 });
 
       const hips = new THREE.Group();
       hips.position.y = 0.92;
       root.add(hips);
 
-      // Cute flared skirt
-      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.23, 0.26, 28, 1, false), skirtMat);
+      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.23, 0.26, 28), skirtMat);
       skirt.position.y = -0.02;
       hips.add(skirt);
 
@@ -163,14 +180,9 @@
       spine.position.y = 0.09;
       hips.add(spine);
 
-      // Fitted top & collar
       const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.105, 0.34, 24), topMat);
       torso.position.y = 0.17;
       spine.add(torso);
-
-      const chestAccent = new THREE.Mesh(new THREE.CylinderGeometry(0.139, 0.132, 0.07, 24), topMat);
-      chestAccent.position.set(0, 0.24, 0.015);
-      spine.add(chestAccent);
 
       const coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), cyanMat);
       coreGem.position.set(0, 0.27, 0.132);
@@ -189,13 +201,11 @@
       head.position.y = 0.42;
       spine.add(head);
 
-      // Head + chin contour
       const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.145, 32, 28), skinMat);
       cranium.scale.set(1.0, 1.06, 0.96);
       cranium.position.y = 0.13;
       head.add(cranium);
 
-      // Hair crown + back flow + bangs + cute side locks
       const hairCap = new THREE.Mesh(
         new THREE.SphereGeometry(0.155, 28, 22, 0, Math.PI * 2, 0, Math.PI * 0.56),
         hairMat
@@ -228,45 +238,34 @@
       rightLock.rotation.z = -0.08;
       head.add(rightLock);
 
-      // Hair ribbons
       const leftBow = new THREE.Mesh(new THREE.OctahedronGeometry(0.028, 0), roseMat);
       leftBow.position.set(-0.12, 0.24, 0.04);
       const rightBow = new THREE.Mesh(new THREE.OctahedronGeometry(0.028, 0), cyanMat);
       rightBow.position.set(0.12, 0.24, 0.04);
       head.add(leftBow, rightBow);
 
-      // Expressive anime eyes (sclera + glowing iris + highlight)
       function makeEye(xPos) {
         const eyeGroup = new THREE.Group();
         eyeGroup.position.set(xPos, 0.122, 0.128);
 
-        const white = new THREE.Mesh(
-          new THREE.SphereGeometry(0.024, 14, 14),
-          new THREE.MeshBasicMaterial({ color: 0xffffff })
-        );
+        const white = new THREE.Mesh(new THREE.SphereGeometry(0.024, 14, 14), new THREE.MeshBasicMaterial({ color: 0xffffff }));
         white.scale.set(1.05, 1.2, 0.45);
         eyeGroup.add(white);
 
         const iris = new THREE.Mesh(
           new THREE.SphereGeometry(0.017, 14, 14),
-          new THREE.MeshStandardMaterial({ color: 0x3ad6ff, emissive: 0x2674a8, roughness: 0.2 })
+          new THREE.MeshStandardMaterial({ color: 0xa56eff, emissive: 0x452291, roughness: 0.2 })
         );
         iris.scale.set(1.0, 1.15, 0.45);
         iris.position.z = 0.006;
         eyeGroup.add(iris);
 
-        const pupil = new THREE.Mesh(
-          new THREE.SphereGeometry(0.0085, 10, 10),
-          new THREE.MeshBasicMaterial({ color: 0x160f2b })
-        );
+        const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 10, 10), new THREE.MeshBasicMaterial({ color: 0x160f2b }));
         pupil.scale.set(1, 1.1, 0.5);
         pupil.position.z = 0.01;
         eyeGroup.add(pupil);
 
-        const glint = new THREE.Mesh(
-          new THREE.SphereGeometry(0.0045, 8, 8),
-          new THREE.MeshBasicMaterial({ color: 0xffffff })
-        );
+        const glint = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
         glint.position.set(0.0055, 0.0065, 0.012);
         eyeGroup.add(glint);
 
@@ -277,7 +276,6 @@
       const rightEye = makeEye(0.052);
       head.add(leftEye, rightEye);
 
-      // Cheek blush
       const blushGeo = new THREE.CircleGeometry(0.022, 16);
       const leftBlush = new THREE.Mesh(blushGeo, blushMat);
       leftBlush.position.set(-0.072, 0.082, 0.122);
@@ -287,7 +285,6 @@
       rightBlush.rotation.y = 0.35;
       head.add(leftBlush, rightBlush);
 
-      // Cute lip-sync mouth
       const mouthMesh = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 10), roseMat);
       mouthMesh.scale.set(1.3, 0.45, 0.6);
       mouthMesh.position.set(0, 0.052, 0.132);
@@ -357,20 +354,27 @@
     }
 
     fallbackRig = createFallbackAvatar();
-    notifyAndroid('fallback_ready', 'Built-in 3D Mira ready');
+    notifyAndroid('fallback_ready', '3D Mira Ready');
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
 
+    function disposeCurrentVrm() {
+      if (vrmWrapper) {
+        scene.remove(vrmWrapper);
+        vrmWrapper = null;
+      }
+      if (currentVrm) {
+        VRMUtils.deepDispose(currentVrm.scene);
+        currentVrm = null;
+      }
+    }
+
     window.loadVrm = function(vrmUrl) {
       if (!vrmUrl) {
-        if (currentVrm) {
-          scene.remove(currentVrm.scene);
-          VRMUtils.deepDispose(currentVrm.scene);
-          currentVrm = null;
-        }
+        disposeCurrentVrm();
         if (fallbackRig) fallbackRig.root.visible = true;
-        notifyAndroid('fallback_ready', 'Built-in 3D Mira active');
+        notifyAndroid('fallback_ready', '3D Mira Active');
         return;
       }
 
@@ -380,13 +384,12 @@
         (gltf) => {
           const vrm = gltf.userData.vrm;
           if (!vrm) {
+            if (fallbackRig) fallbackRig.root.visible = true;
             notifyAndroid('error', 'Invalid VRM file');
             return;
           }
-          if (currentVrm) {
-            scene.remove(currentVrm.scene);
-            VRMUtils.deepDispose(currentVrm.scene);
-          }
+          disposeCurrentVrm();
+
           VRMUtils.removeUnnecessaryVertices(gltf.scene);
           VRMUtils.removeUnnecessaryJoints(gltf.scene);
           VRMUtils.rotateVRM0(vrm);
@@ -395,10 +398,33 @@
             obj.frustumCulled = false;
           });
 
+          // Auto-normalize scale and center any VRM model cleanly at ground y=0
+          const wrapper = new THREE.Group();
+          wrapper.add(vrm.scene);
+          wrapper.updateMatrixWorld(true);
+
+          const box = new THREE.Box3().setFromObject(vrm.scene);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          const modelHeight = Math.max(size.y, 0.2);
+          const targetHeight = 1.62;
+          const uniformScale = targetHeight / modelHeight;
+
+          vrm.scene.scale.setScalar(uniformScale);
+          vrm.scene.position.set(
+            -center.x * uniformScale,
+            -box.min.y * uniformScale,
+            -center.z * uniformScale
+          );
+
+          vrmWrapper = wrapper;
           currentVrm = vrm;
-          scene.add(vrm.scene);
+          scene.add(wrapper);
           if (fallbackRig) fallbackRig.root.visible = false;
-          notifyAndroid('vrm_ready', 'VRM loaded');
+          notifyAndroid('vrm_ready', 'VRM Loaded');
         },
         undefined,
         (err) => {
@@ -423,6 +449,10 @@
       if (typeof intensity === 'number') talkIntensity = intensity;
     };
 
+    window.setReduceMotion = function(rm) {
+      reduceMotion = !!rm;
+    };
+
     function lerpRot(bone, x, y, z, alpha) {
       if (!bone) return;
       bone.rotation.x += (x - bone.rotation.x) * alpha;
@@ -430,13 +460,16 @@
       bone.rotation.z += (z - bone.rotation.z) * alpha;
     }
 
-    function applyPoseTargets(t, dt, alpha, getBone, hipsNode, rootNode, isVrmModel) {
+    function applyPoseTargets(t, dt, alpha, getBone, hipsNode, spinTarget, isVrmModel) {
       const armRestZ = isVrmModel ? 1.18 : 0.18;
+      const motionScale = reduceMotion ? 0.25 : 1.0;
 
       let hipY = isVrmModel ? 0.94 : 0.92;
       let hipRotX = 0, hipRotY = 0, hipRotZ = 0;
       let spineX = 0, spineY = 0, spineZ = 0;
-      let headX = Math.sin(t * 0.9) * 0.03, headY = Math.sin(t * 0.6) * 0.05, headZ = 0;
+      let headX = Math.sin(t * 0.9) * 0.03 * motionScale;
+      let headY = Math.sin(t * 0.6) * 0.05 * motionScale;
+      let headZ = 0;
 
       let lUpArmX = 0, lUpArmY = 0, lUpArmZ = armRestZ;
       let lLoArmX = 0, lLoArmY = 0, lLoArmZ = 0.15;
@@ -446,22 +479,22 @@
       let lUpLegX = 0, lLoLegX = 0;
       let rUpLegX = 0, rLoLegX = 0;
 
-      const breathe = Math.sin(t * 2.1) * 0.02;
+      const breathe = Math.sin(t * 2.1) * 0.02 * motionScale;
       spineX += breathe;
 
       if (currentPose === 'idle' || currentPose === 'stand') {
-        lUpArmZ = armRestZ + Math.sin(t * 1.4) * 0.03;
-        rUpArmZ = -armRestZ - Math.sin(t * 1.4) * 0.03;
-        hipRotY = Math.sin(t * 0.7) * 0.04;
+        lUpArmZ = armRestZ + Math.sin(t * 1.4) * 0.03 * motionScale;
+        rUpArmZ = -armRestZ - Math.sin(t * 1.4) * 0.03 * motionScale;
+        hipRotY = Math.sin(t * 0.7) * 0.04 * motionScale;
       } else if (currentPose === 'talk') {
-        lUpArmX = -0.35 + Math.sin(t * 4.2) * 0.16;
+        lUpArmX = -0.35 + Math.sin(t * 4.2) * 0.16 * motionScale;
         lUpArmZ = armRestZ * 0.72;
-        lLoArmX = -0.55 + Math.cos(t * 4.5) * 0.18;
-        rUpArmX = -0.4 + Math.cos(t * 3.8) * 0.18;
+        lLoArmX = -0.55 + Math.cos(t * 4.5) * 0.18 * motionScale;
+        rUpArmX = -0.4 + Math.cos(t * 3.8) * 0.18 * motionScale;
         rUpArmZ = -armRestZ * 0.72;
-        rLoArmX = -0.6 + Math.sin(t * 4.1) * 0.2;
-        headX = Math.sin(t * 3.4) * 0.07;
-        headY = Math.cos(t * 2.2) * 0.09;
+        rLoArmX = -0.6 + Math.sin(t * 4.1) * 0.2 * motionScale;
+        headX = Math.sin(t * 3.4) * 0.07 * motionScale;
+        headY = Math.cos(t * 2.2) * 0.09 * motionScale;
       } else if (currentPose === 'sit') {
         hipY = isVrmModel ? 0.54 : 0.52;
         lUpLegX = isVrmModel ? 1.35 : -1.35;
@@ -522,10 +555,10 @@
         rLoArmX = isVrmModel ? 1.15 : -1.15;
       } else if (currentPose === 'spin') {
         spinAccum += dt * 4.2;
-        if (rootNode) {
-          rootNode.rotation.y = spinAccum;
+        if (spinTarget) {
+          spinTarget.rotation.y = spinAccum;
           if (spinAccum >= Math.PI * 2) {
-            rootNode.rotation.y = 0;
+            spinTarget.rotation.y = 0;
             currentPose = 'idle';
           }
         }
@@ -533,16 +566,16 @@
         rUpArmZ = -armRestZ * 0.65;
       }
 
-      if (currentPose !== 'spin' && rootNode) {
-        rootNode.rotation.y += (0 - rootNode.rotation.y) * alpha;
+      if (currentPose !== 'spin' && spinTarget) {
+        spinTarget.rotation.y += (0 - spinTarget.rotation.y) * alpha;
       }
 
       if (hipsNode && !isVrmModel) {
         hipsNode.position.y += (hipY - hipsNode.position.y) * alpha;
-      } else if (hipsNode && isVrmModel && currentPose === 'sit') {
-        hipsNode.position.y += ((hipY - 0.94) - hipsNode.position.y) * alpha;
-      } else if (hipsNode && isVrmModel) {
-        hipsNode.position.y += (0 - hipsNode.position.y) * alpha;
+      } else if (vrmWrapper && isVrmModel && currentPose === 'sit') {
+        vrmWrapper.position.y += (-0.36 - vrmWrapper.position.y) * alpha;
+      } else if (vrmWrapper && isVrmModel) {
+        vrmWrapper.position.y += (0 - vrmWrapper.position.y) * alpha;
       }
 
       lerpRot(hipsNode, hipRotX, hipRotY, hipRotZ, alpha);
@@ -595,7 +628,7 @@
           alpha,
           (name) => currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode(name) : null,
           currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode('hips') : null,
-          currentVrm.scene,
+          vrmWrapper || currentVrm.scene,
           true
         );
 

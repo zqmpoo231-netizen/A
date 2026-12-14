@@ -26,7 +26,14 @@ class MiraPreferencesRepository(private val context: Context) {
 
     private object Keys {
         val API_KEY = stringPreferencesKey("api_key")
+        val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
         val SELECTED_MODE = stringPreferencesKey("selected_mode")
+        val SELECTED_LANGUAGE = stringPreferencesKey("selected_language")
+        val RESPONSE_STYLE = stringPreferencesKey("response_style")
+        val ORB_STYLE = stringPreferencesKey("orb_style")
+        val THEME_STYLE = stringPreferencesKey("theme_style")
+        val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val LISTEN_ON_OPEN = booleanPreferencesKey("listen_on_open")
         val GF_PROMPT = stringPreferencesKey("gf_prompt")
         val PRIVATE_18_PROMPT = stringPreferencesKey("private_18_prompt")
         val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
@@ -42,6 +49,7 @@ class MiraPreferencesRepository(private val context: Context) {
         val AUTO_EARPIECE_PROXIMITY = booleanPreferencesKey("auto_earpiece_proximity")
         val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val VOICE_VOLUME = floatPreferencesKey("voice_volume")
         val SWEET_VOICE = stringPreferencesKey("sweet_voice")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val SELECTED_MODEL = stringPreferencesKey("selected_model")
@@ -55,7 +63,14 @@ class MiraPreferencesRepository(private val context: Context) {
     val configFlow: Flow<MiraConfig> = context.miraDataStore.data.map { prefs ->
         MiraConfig(
             apiKey = prefs[Keys.API_KEY] ?: "",
+            assistantName = prefs[Keys.ASSISTANT_NAME] ?: "Mira",
             selectedMode = MiraMode.fromId(prefs[Keys.SELECTED_MODE]),
+            selectedLanguage = MiraLanguage.fromId(prefs[Keys.SELECTED_LANGUAGE]),
+            responseStyle = MiraResponseStyle.fromId(prefs[Keys.RESPONSE_STYLE]),
+            orbStyle = MiraOrbStyle.fromId(prefs[Keys.ORB_STYLE]),
+            themeStyle = MiraThemeStyle.fromId(prefs[Keys.THEME_STYLE]),
+            reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
+            listenOnOpen = prefs[Keys.LISTEN_ON_OPEN] ?: false,
             gfSystemPrompt = prefs[Keys.GF_PROMPT] ?: SystemPrompts.DEFAULT_GF_PROMPT,
             private18SystemPrompt = prefs[Keys.PRIVATE_18_PROMPT] ?: SystemPrompts.DEFAULT_PRIVATE_18_PROMPT,
             customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: SystemPrompts.DEFAULT_CUSTOM_SYSTEM_PROMPT,
@@ -69,8 +84,9 @@ class MiraPreferencesRepository(private val context: Context) {
             enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
             isEarpieceMode = prefs[Keys.IS_EARPIECE_MODE] ?: false,
             autoEarpieceOnProximity = prefs[Keys.AUTO_EARPIECE_PROXIMITY] ?: false,
-            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.15f,
-            voiceSpeed = prefs[Keys.VOICE_SPEED] ?: 1.02f,
+            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.12f,
+            voiceSpeed = prefs[Keys.VOICE_SPEED] ?: 1.0f,
+            voiceVolume = prefs[Keys.VOICE_VOLUME] ?: 0.9f,
             sweetVoice = MiraSweetVoice.fromApiName(prefs[Keys.SWEET_VOICE]),
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             selectedModel = prefs[Keys.SELECTED_MODEL] ?: "auto",
@@ -89,6 +105,39 @@ class MiraPreferencesRepository(private val context: Context) {
 
     suspend fun setSelectedMode(mode: MiraMode) {
         context.miraDataStore.edit { it[Keys.SELECTED_MODE] = mode.id }
+    }
+
+    suspend fun setAssistantName(name: String) {
+        val clean = name.trim().ifBlank { "Mira" }
+        context.miraDataStore.edit { it[Keys.ASSISTANT_NAME] = clean }
+    }
+
+    suspend fun setSelectedLanguage(language: MiraLanguage) {
+        context.miraDataStore.edit { it[Keys.SELECTED_LANGUAGE] = language.id }
+    }
+
+    suspend fun setResponseStyle(style: MiraResponseStyle) {
+        context.miraDataStore.edit { it[Keys.RESPONSE_STYLE] = style.id }
+    }
+
+    suspend fun setOrbStyle(style: MiraOrbStyle) {
+        context.miraDataStore.edit { it[Keys.ORB_STYLE] = style.id }
+    }
+
+    suspend fun setThemeStyle(style: MiraThemeStyle) {
+        context.miraDataStore.edit { it[Keys.THEME_STYLE] = style.id }
+    }
+
+    suspend fun setReduceMotion(reduce: Boolean) {
+        context.miraDataStore.edit { it[Keys.REDUCE_MOTION] = reduce }
+    }
+
+    suspend fun setListenOnOpen(listen: Boolean) {
+        context.miraDataStore.edit { it[Keys.LISTEN_ON_OPEN] = listen }
+    }
+
+    suspend fun setVoiceVolume(volume: Float) {
+        context.miraDataStore.edit { it[Keys.VOICE_VOLUME] = volume.coerceIn(0.2f, 1.0f) }
     }
 
     suspend fun confirmAge18(confirmed: Boolean) {

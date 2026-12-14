@@ -4,54 +4,78 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.data.MiraThemeStyle
 
-private val MiraDarkColorScheme = darkColorScheme(
-    primary = LuminousCyan,
-    onPrimary = ObsidianNight,
-    primaryContainer = ElevatedGlass,
-    onPrimaryContainer = LuminousCyan,
-    secondary = RoseQuartz,
-    onSecondary = ObsidianNight,
-    secondaryContainer = Color(0xFF331B32),
-    onSecondaryContainer = RoseQuartz,
-    tertiary = VelvetViolet,
-    onTertiary = ObsidianNight,
-    tertiaryContainer = Color(0xFF281F47),
-    onTertiaryContainer = VelvetViolet,
-    background = ObsidianNight,
-    onBackground = TextPrimary,
-    surface = MidnightSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = ElevatedGlass,
-    onSurfaceVariant = TextSecondary,
-    outline = SubtleBorder,
-    error = ErrorCoral,
-    onError = ObsidianNight
-)
+private fun darkSchemeFor(style: MiraThemeStyle) = when (style) {
+    MiraThemeStyle.DARK -> darkColorScheme(
+        primary = LiaViolet,
+        onPrimary = Color.White,
+        primaryContainer = ElevatedGlass,
+        onPrimaryContainer = LiaGlowViolet,
+        secondary = RoseQuartz,
+        onSecondary = ObsidianNight,
+        secondaryContainer = Color(0xFF331B32),
+        onSecondaryContainer = RoseQuartz,
+        tertiary = LuminousCyan,
+        onTertiary = ObsidianNight,
+        tertiaryContainer = Color(0xFF1A2942),
+        onTertiaryContainer = LuminousCyan,
+        background = ObsidianNight,
+        onBackground = TextPrimary,
+        surface = MidnightSurface,
+        onSurface = TextPrimary,
+        surfaceVariant = ElevatedGlass,
+        onSurfaceVariant = TextSecondary,
+        outline = SubtleBorder,
+        error = ErrorCoral,
+        onError = Color.White
+    )
 
-private val MiraLightColorScheme = lightColorScheme(
-    primary = DeepCyan,
-    onPrimary = Color.White,
-    primaryContainer = SoftLavenderSurface,
-    onPrimaryContainer = InkDeep,
-    secondary = Color(0xFFD84284),
-    onSecondary = Color.White,
-    tertiary = Color(0xFF6B42D8),
-    onTertiary = Color.White,
-    background = CloudPorcelain,
-    onBackground = InkDeep,
-    surface = Color.White,
-    onSurface = InkDeep,
-    surfaceVariant = SoftLavenderSurface,
-    onSurfaceVariant = Color(0xFF4F486E),
-    outline = Color(0xFFD4CEF0),
-    error = Color(0xFFD13452),
-    onError = Color.White
-)
+    MiraThemeStyle.MIDNIGHT_ROSE -> darkColorScheme(
+        primary = RoseQuartz,
+        onPrimary = ObsidianNight,
+        primaryContainer = Color(0xFF33182E),
+        onPrimaryContainer = RoseQuartz,
+        secondary = LiaGlowViolet,
+        onSecondary = ObsidianNight,
+        secondaryContainer = Color(0xFF2B173D),
+        onSecondaryContainer = LiaGlowViolet,
+        tertiary = LuminousCyan,
+        onTertiary = ObsidianNight,
+        background = MidnightRoseBg,
+        onBackground = TextPrimary,
+        surface = MidnightRoseSurface,
+        onSurface = TextPrimary,
+        surfaceVariant = Color(0xFF2D1936),
+        onSurfaceVariant = TextSecondary,
+        outline = Color(0xFF47284F),
+        error = ErrorCoral,
+        onError = Color.White
+    )
+
+    MiraThemeStyle.DEEP_VIOLET -> darkColorScheme(
+        primary = LiaGlowViolet,
+        onPrimary = ObsidianNight,
+        primaryContainer = Color(0xFF271B57),
+        onPrimaryContainer = LiaGlowViolet,
+        secondary = LuminousCyan,
+        onSecondary = ObsidianNight,
+        tertiary = RoseQuartz,
+        onTertiary = ObsidianNight,
+        background = DeepVioletBg,
+        onBackground = TextPrimary,
+        surface = DeepVioletSurface,
+        onSurface = TextPrimary,
+        surfaceVariant = Color(0xFF23194D),
+        onSurfaceVariant = TextSecondary,
+        outline = Color(0xFF3A2D70),
+        error = ErrorCoral,
+        onError = Color.White
+    )
+}
 
 val MiraShapes = Shapes(
     small = RoundedCornerShape(12.dp),
@@ -62,10 +86,10 @@ val MiraShapes = Shapes(
 
 @Composable
 fun MiraTheme(
-    darkTheme: Boolean = true,
+    themeStyle: MiraThemeStyle = MiraThemeStyle.DARK,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) MiraDarkColorScheme else MiraLightColorScheme
+    val colorScheme = darkSchemeFor(themeStyle)
 
     MaterialTheme(
         colorScheme = colorScheme,

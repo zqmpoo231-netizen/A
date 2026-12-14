@@ -2,7 +2,9 @@ package com.example.avatar
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.net.Uri
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -33,6 +35,7 @@ fun VrmStageWebView(
     expression: AvatarExpression,
     isSpeaking: Boolean,
     speechIntensity: Float = 0.85f,
+    reduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
     onStatusChanged: (status: String, message: String) -> Unit = { _, _ -> }
 ) {
@@ -42,7 +45,7 @@ fun VrmStageWebView(
     LaunchedEffect(pageLoaded, vrmFile?.absolutePath) {
         if (pageLoaded) {
             val jsArg = if (vrmFile != null && vrmFile.exists()) {
-                "'https://appassets.androidplatform.net/vrm/${vrmFile.name}'"
+                "'https://appassets.androidplatform.net/vrm/${Uri.encode(vrmFile.name)}'"
             } else {
                 "''"
             }
@@ -59,6 +62,12 @@ fun VrmStageWebView(
     LaunchedEffect(pageLoaded, expression) {
         if (pageLoaded) {
             webViewRef?.evaluateJavascript("window.setExpression && window.setExpression('${expression.jsName}');", null)
+        }
+    }
+
+    LaunchedEffect(pageLoaded, reduceMotion) {
+        if (pageLoaded) {
+            webViewRef?.evaluateJavascript("window.setReduceMotion && window.setReduceMotion($reduceMotion);", null)
         }
     }
 
@@ -84,8 +93,12 @@ fun VrmStageWebView(
         modifier = modifier,
         factory = { ctx ->
             WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                setBackgroundColor(Color.TRANSPARENT)
+                setBackgroundColor(Color.parseColor("#0B091A"))
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -126,7 +139,7 @@ fun VrmStageWebView(
                             )
                             when {
                                 path.startsWith("/vrm/") -> {
-                                    val fileName = path.removePrefix("/vrm/")
+                                    val fileName = Uri.decode(path.removePrefix("/vrm/"))
                                     val targetFile = File(File(ctx.filesDir, "vrm"), fileName)
                                     if (targetFile.exists()) {
                                         return WebResourceResponse(

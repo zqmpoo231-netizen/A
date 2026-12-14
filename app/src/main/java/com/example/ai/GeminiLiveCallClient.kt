@@ -16,6 +16,7 @@ import android.os.Build
 import android.util.Base64
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
+import com.example.data.MiraLanguage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,6 +98,9 @@ class GeminiLiveCallClient(
     @Volatile
     private var isEndedByUser = false
 
+    @Volatile
+    private var activeVolume = 0.9f
+
     private val userTranscriptBuffer = StringBuilder()
     private val miraTranscriptBuffer = StringBuilder()
 
@@ -123,6 +127,7 @@ class GeminiLiveCallClient(
     private var activeApiKey: String = ""
     private var activeSystemPrompt: String = ""
     private var activeVoiceName: String = "Leda"
+    private var activeLanguage: MiraLanguage = MiraLanguage.BENGALI
     private var activeEnableSearch: Boolean = true
     private var useMinimalSetup = false
     private var useLegacyMediaChunks = false
@@ -133,16 +138,20 @@ class GeminiLiveCallClient(
         preferredLiveModels: List<String>,
         systemPrompt: String,
         voiceName: String,
+        language: MiraLanguage,
         enableSearch: Boolean,
-        earpieceMode: Boolean
+        earpieceMode: Boolean,
+        voiceVolume: Float
     ) {
         stopSession()
         isEndedByUser = false
         activeApiKey = apiKey.trim()
         activeSystemPrompt = systemPrompt
         activeVoiceName = voiceName
+        activeLanguage = language
         activeEnableSearch = enableSearch
         currentEarpieceMode = earpieceMode
+        activeVolume = voiceVolume.coerceIn(0.2f, 1.0f)
         useMinimalSetup = false
         useLegacyMediaChunks = false
         reconnectCount = 0
@@ -159,7 +168,7 @@ class GeminiLiveCallClient(
         candidateIndex = 0
 
         _callStatus.value = LiveCallStatus.CONNECTING
-        _liveCaption.value = "মিরার সাথে লাইভ কল কানেক্ট হচ্ছে..."
+        _liveCaption.value = ""
         connectNextCandidate()
     }
 
@@ -169,7 +178,7 @@ class GeminiLiveCallClient(
 
         if (candidateIndex >= candidateModels.size) {
             _callStatus.value = LiveCallStatus.CONNECTED_FALLBACK
-            _liveCaption.value = "হ্যান্ডস-ফ্রি ভয়েস কল চালু হয়েছে — কথা বলো!"
+            _liveCaption.value = ""
             callbacks.onFallbackRequired("Switching to hands-free continuous voice call.")
             return
         }
@@ -227,7 +236,6 @@ class GeminiLiveCallClient(
         webSocket = null
 
         if (!receivedAnyAudioFromModel) {
-            // Setup or first audio packet failed on this configuration; try fallback variants
             when {
                 !useLegacyMediaChunks && setupCompleted -> {
                     useLegacyMediaChunks = true
@@ -249,14 +257,12 @@ class GeminiLiveCallClient(
         } else if (code != 1000 && reconnectCount < 3) {
             reconnectCount++
             _callStatus.value = LiveCallStatus.RECONNECTING
-            _liveCaption.value = "কল রিকানেক্ট হচ্ছে... ($reason)"
             scope.launch {
                 delay(700)
                 connectNextCandidate()
             }
         } else {
             _callStatus.value = LiveCallStatus.CONNECTED_FALLBACK
-            _liveCaption.value = "হ্যান্ডস-ফ্রি ভয়েস কল চালু হয়েছে — কথা বলো!"
             callbacks.onFallbackRequired("Live socket closed ($code: $reason); switched to continuous voice.")
         }
     }
@@ -278,7 +284,10 @@ class GeminiLiveCallClient(
                 put("parts", JSONArray().put(JSONObject().put("text", activeSystemPrompt)))
             })
             if (!useMinimalSetup) {
-                put("inputAudioTranscription", JSONObject())
+                put(
+                    "inputAudioTranscription",
+                    JSONObject().put("languageCodes", JSONArray().put(activeLanguage.bcp47))
+                )
                 put("outputAudioTranscription", JSONObject())
                 put("tools", buildToolsJson())
             }
@@ -291,7 +300,7 @@ class GeminiLiveCallClient(
         val declarations = JSONArray().apply {
             put(JSONObject().apply {
                 put("name", "set_avatar_pose")
-                put("description", "Move Mira's 3D body pose and facial expression during the call.")
+                put("description", "Move the 3D avatar pose and facial expression during the call.")
                 put("parameters", JSONObject().apply {
                     put("type", "OBJECT")
                     put("properties", JSONObject().apply {
@@ -358,7 +367,6 @@ class GeminiLiveCallClient(
         if (root.has("setupComplete")) {
             setupCompleted = true
             _callStatus.value = LiveCallStatus.CONNECTED_LIVE
-            _liveCaption.value = "মিরা কল রিসিভ করেছে..."
             initAudioOutput()
             startAudioPlaybackWorker()
             startMicStreaming()
@@ -424,6 +432,10 @@ class GeminiLiveCallClient(
     }
 
     private fun sendGreetingTrigger(ws: WebSocket) {
+        val greetInstruction = when (activeLanguage) {
+            MiraLanguage.BENGALI -> "(কল এখনই কানেক্ট হয়েছে। এখনই ঠিক ১টি মিষ্টি, ছোট্ট বাক্যে বাংলায় হ্যালো বলো—কোনো ইংরেজি নয়।)"
+            MiraLanguage.HINDI -> "(कॉल अभी कनेक्ट हुई है। अभी ठीक 1 छोटे, प्यारे वाक्य में हिन्दी में हेलो बोलो—कोई अंग्रेज़ी नहीं।)"
+        }
         val greeting = JSONObject().put(
             "clientContent",
             JSONObject().apply {
@@ -434,12 +446,7 @@ class GeminiLiveCallClient(
                             put("role", "user")
                             put(
                                 "parts",
-                                JSONArray().put(
-                                    JSONObject().put(
-                                        "text",
-                                        "(The live phone call just connected. Greet me out loud right now in 1 short, sweet, natural sentence just like picking up a real call!)"
-                                    )
-                                )
+                                JSONArray().put(JSONObject().put("text", greetInstruction))
                             )
                         }
                     )
@@ -455,7 +462,6 @@ class GeminiLiveCallClient(
         watchdogJob = scope.launch {
             delay(8500)
             if (isActive && !isEndedByUser && setupCompleted && !receivedAnyAudioFromModel) {
-                // Model connected but stayed completely silent; fail over to next candidate / continuous fallback
                 handleUnexpectedDisconnect(-3, "No audio response from live model")
             }
         }
@@ -560,17 +566,14 @@ class GeminiLiveCallClient(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            val bufferSize = maxOf(minBuf, 3200 * 2)
+            val bufferSize = maxOf(minBuf * 2, 6400)
 
-            val preferredSources = if (currentEarpieceMode) {
-                listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
-            } else {
-                listOf(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    MediaRecorder.AudioSource.MIC
-                )
-            }
+            // Always bind VOICE_COMMUNICATION mic to MODE_IN_COMMUNICATION so Android DSP AEC works!
+            val preferredSources = listOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC
+            )
 
             var recorder: AudioRecord? = null
             for (src in preferredSources) {
@@ -608,6 +611,7 @@ class GeminiLiveCallClient(
 
             recorder.startRecording()
             val chunk = ByteArray(3200) // 100ms @ 16kHz 16-bit mono
+            val silenceChunk = ByteArray(3200)
 
             while (isActive && !isEndedByUser && setupCompleted) {
                 val read = recorder.read(chunk, 0, chunk.size)
@@ -616,9 +620,14 @@ class GeminiLiveCallClient(
                         _userMicLevel.value = 0f
                         continue
                     }
-                    _userMicLevel.value = computePcmRms(chunk, read)
-                    val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
 
+                    val level = computePcmRms(chunk, read)
+                    // Smart loudspeaker echo guard: prevent Mira's loudspeaker audio from causing false barge-in choppiness
+                    val suppressEcho = _isAiSpeaking.value && !currentEarpieceMode && level < 0.28f
+                    val payloadBytes = if (suppressEcho) silenceChunk else chunk
+                    _userMicLevel.value = if (suppressEcho) 0f else level
+
+                    val b64 = Base64.encodeToString(payloadBytes, 0, read, Base64.NO_WRAP)
                     val realtimeObj = if (useLegacyMediaChunks) {
                         JSONObject().put(
                             "mediaChunks",
@@ -645,23 +654,24 @@ class GeminiLiveCallClient(
 
     private fun applyCallAudioRouting(earpiece: Boolean) {
         runCatching {
-            if (earpiece) {
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val dev = audioManager.availableCommunicationDevices
-                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                    if (dev != null) audioManager.setCommunicationDevice(dev)
+            // Keep MODE_IN_COMMUNICATION for both speaker & earpiece so Android hardware AEC stays active!
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val targetType = if (earpiece) {
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                } else {
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 }
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val dev = audioManager.availableCommunicationDevices
+                    .firstOrNull { it.type == targetType }
+                if (dev != null) {
+                    audioManager.setCommunicationDevice(dev)
+                } else if (!earpiece) {
                     audioManager.clearCommunicationDevice()
                 }
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = true
-                audioManager.mode = AudioManager.MODE_NORMAL
             }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = !earpiece
         }
     }
 
@@ -674,21 +684,12 @@ class GeminiLiveCallClient(
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val usage = if (currentEarpieceMode) {
-            AudioAttributes.USAGE_VOICE_COMMUNICATION
-        } else {
-            AudioAttributes.USAGE_MEDIA
-        }
-        val streamType = if (currentEarpieceMode) {
-            AudioManager.STREAM_VOICE_CALL
-        } else {
-            AudioManager.STREAM_MUSIC
-        }
 
+        // USAGE_VOICE_COMMUNICATION links with VOICE_COMMUNICATION mic AEC to prevent choppy self-interruption
         val attrs = AudioAttributes.Builder()
-            .setUsage(usage)
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .setLegacyStreamType(streamType)
+            .setLegacyStreamType(AudioManager.STREAM_VOICE_CALL)
             .build()
 
         val format = AudioFormat.Builder()
@@ -700,9 +701,10 @@ class GeminiLiveCallClient(
         audioTrack = AudioTrack.Builder()
             .setAudioAttributes(attrs)
             .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuf * 2, 24576))
+            .setBufferSizeInBytes(maxOf(minBuf * 4, 48000))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build().apply {
+                setVolume(activeVolume)
                 play()
             }
     }
@@ -712,6 +714,9 @@ class GeminiLiveCallClient(
         pcmChannel.close()
         pcmChannel = Channel(Channel.UNLIMITED)
         playbackJob = scope.launch {
+            val jitterBuffer = ByteArrayOutputStream()
+            var isPrebuffering = true
+
             for (pcm in pcmChannel) {
                 if (!isActive || isEndedByUser) break
                 val rms = computePcmRms(pcm, pcm.size)
@@ -720,14 +725,41 @@ class GeminiLiveCallClient(
 
                 speakingDecayJob?.cancel()
                 speakingDecayJob = scope.launch {
-                    delay(420)
+                    delay(650)
                     _isAiSpeaking.value = false
                     _aiVoiceLevel.value = 0f
+                    isPrebuffering = true
                 }
 
-                runCatching {
-                    audioTrack?.write(pcm, 0, pcm.size)
+                if (isPrebuffering) {
+                    jitterBuffer.write(pcm)
+                    // Buffer ~100ms (4800 bytes @ 24kHz 16-bit) before writing to eliminate stutter
+                    if (jitterBuffer.size() >= 4800) {
+                        val buffered = jitterBuffer.toByteArray()
+                        jitterBuffer.reset()
+                        isPrebuffering = false
+                        writePcmSafely(buffered)
+                    }
+                } else {
+                    if (jitterBuffer.size() > 0) {
+                        val buffered = jitterBuffer.toByteArray()
+                        jitterBuffer.reset()
+                        writePcmSafely(buffered)
+                    }
+                    writePcmSafely(pcm)
                 }
+            }
+        }
+    }
+
+    private fun writePcmSafely(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        runCatching {
+            var written = 0
+            while (written < bytes.size && !isEndedByUser) {
+                val res = audioTrack?.write(bytes, written, bytes.size - written) ?: break
+                if (res <= 0) break
+                written += res
             }
         }
     }
@@ -751,9 +783,14 @@ class GeminiLiveCallClient(
     fun updateEarpieceRouting(earpiece: Boolean) {
         if (currentEarpieceMode == earpiece) return
         currentEarpieceMode = earpiece
-        if (setupCompleted && audioTrack != null) {
-            initAudioOutput()
+        if (setupCompleted) {
+            applyCallAudioRouting(earpiece)
         }
+    }
+
+    fun updateVoiceVolume(volume: Float) {
+        activeVolume = volume.coerceIn(0.2f, 1.0f)
+        runCatching { audioTrack?.setVolume(activeVolume) }
     }
 
     fun setMicMuted(muted: Boolean) {
