@@ -193,3 +193,31 @@ data class MiraConfig(
             )
         ) + importedCharacters
 }
+
+object PoseIntentParser {
+    private val sitWords = listOf("বসো", "বসে প", "বসে যা", "বইসো", "बैठो", "बैठ जा", "sit down", "take a seat")
+    private val standWords = listOf("দাঁড়াও", "দাঁড়াও", "উঠে দাঁড়", "উঠে দাঁড়", "সোজা হ", "खड़ी हो", "खड़े हो", "stand up")
+    private val danceWords = listOf("নাচো", "নাচ", "ড্যান্স", "नाचो", "नाच", "डांस", "dance")
+    private val walkWords = listOf("হাঁটো", "হাঁট", "টহল", "টহলাও", "टहलो", "पैदल", "walk")
+    private val waveWords = listOf("হাত নাড়", "হাত নাড়", "হাত নেড়", "হাত নেড়", "हाथ हिल", "wave")
+    private val spinWords = listOf("ঘোরো", "ঘুরো", "ঘুরে দেখা", "পাক খা", "गोल घूम", "घूमो", "घूम जा", "spin", "turn around")
+    private val shyWords = listOf("লজ্জা", "शर्मा", "शर्म", "shy", "blush")
+    private val thinkWords = listOf("ভাবো", "চিন্তা কর", "सोचो", "think")
+
+    fun detectPoseFromText(raw: String): Pair<AvatarPose, AvatarExpression?>? {
+        val text = raw.trim().lowercase()
+        if (text.isBlank()) return null
+        return when {
+            danceWords.any { text.contains(it) } -> AvatarPose.DANCE to AvatarExpression.HAPPY
+            spinWords.any { text.contains(it) } -> AvatarPose.SPIN to AvatarExpression.HAPPY
+            waveWords.any { text.contains(it) } -> AvatarPose.WAVE to AvatarExpression.HAPPY
+            sitWords.any { text.contains(it) } -> AvatarPose.SIT to AvatarExpression.RELAXED
+            standWords.any { text.contains(it) } -> AvatarPose.STAND to AvatarExpression.NEUTRAL
+            walkWords.any { text.contains(it) } -> AvatarPose.WALK to AvatarExpression.HAPPY
+            shyWords.any { text.contains(it) } -> AvatarPose.SHY to AvatarExpression.SHY
+            thinkWords.any { text.contains(it) } -> AvatarPose.THINK to AvatarExpression.NEUTRAL
+            else -> null
+        }
+    }
+}
+

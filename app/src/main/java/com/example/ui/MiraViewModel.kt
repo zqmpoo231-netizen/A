@@ -25,6 +25,7 @@ import com.example.data.MiraPreferencesRepository
 import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
+import com.example.data.PoseIntentParser
 import com.example.data.SystemPrompts
 import com.example.data.VrmCharacterInfo
 import com.example.overlay.MiraOrbService
@@ -292,6 +293,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onVrmStatusChanged(status: String, message: String) {
+        if (status == "pose_reset") {
+            _currentPose.value = AvatarPose.IDLE
+            return
+        }
         _vrmStatus.value = when (status) {
             "vrm_ready" -> "3D VRM Active"
             "fallback_ready" -> "3D Mira Ready"
@@ -410,6 +415,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     fun sendMessage(text: String, cameraSnapshot: Bitmap? = null) {
         val clean = text.trim()
         if (clean.isBlank()) return
+        PoseIntentParser.detectPoseFromText(clean)?.let { (pose, expr) ->
+            _currentPose.value = pose
+            expr?.let { _currentExpression.value = it }
+        }
         if (isLiveCallActive.value && callStatus.value == LiveCallStatus.CONNECTED_LIVE) {
             viewModelScope.launch {
                 appendAndSaveMessage(
@@ -459,9 +468,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
 
             _isThinking.value = false
             result.onSuccess { res ->
-                res.pose?.let { _currentPose.value = it } ?: run {
-                    _currentPose.value = AvatarPose.IDLE
-                }
+                res.pose?.let { _currentPose.value = it }
                 res.expression?.let { _currentExpression.value = it }
 
                 if (res.rememberFacts.isNotEmpty()) {

@@ -53,9 +53,13 @@ fun VrmStageWebView(
         }
     }
 
-    LaunchedEffect(pageLoaded, pose) {
+    LaunchedEffect(pageLoaded, pose, isSpeaking) {
         if (pageLoaded) {
-            webViewRef?.evaluateJavascript("window.setPose && window.setPose('${pose.jsName}');", null)
+            val activePose = if (isSpeaking && pose == AvatarPose.IDLE) AvatarPose.TALK else pose
+            webViewRef?.evaluateJavascript(
+                "window.setPose && window.setPose('${activePose.jsName}');",
+                null
+            )
         }
     }
 
@@ -73,10 +77,9 @@ fun VrmStageWebView(
 
     LaunchedEffect(pageLoaded, isSpeaking, speechIntensity) {
         if (pageLoaded) {
-            val activePose = if (isSpeaking && pose == AvatarPose.IDLE) AvatarPose.TALK else pose
             val amp = speechIntensity.coerceIn(0.25f, 1.0f)
             webViewRef?.evaluateJavascript(
-                "window.setTalking && window.setTalking($isSpeaking, $amp); window.setPose && window.setPose('${activePose.jsName}');",
+                "window.setTalking && window.setTalking($isSpeaking, $amp);",
                 null
             )
         }

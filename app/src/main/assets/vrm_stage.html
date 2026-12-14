@@ -44,12 +44,11 @@
     const initDims = getDims();
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0B091A);
-    scene.fog = new THREE.FogExp2(0x0B091A, 0.14);
 
     const camera = new THREE.PerspectiveCamera(32, initDims.w / initDims.h, 0.1, 40);
-    camera.position.set(0, 1.15, 2.95);
+    camera.position.set(0, 1.08, 2.85);
 
-    // Opaque WebGL renderer guarantees reliable compositing on all Samsung/Mali/Adreno WebViews
+    // Opaque WebGL renderer + NoToneMapping preserves true VRM MToon skin & hair colors!
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -59,12 +58,12 @@
     renderer.setSize(initDims.w, initDims.h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.94, 0);
+    controls.target.set(0, 0.78, 0);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.enablePan = false;
@@ -86,34 +85,30 @@
       new ResizeObserver(() => window.forceResize()).observe(document.body);
     }
 
-    // Studio & Neon Rim Lighting
-    const ambientLight = new THREE.AmbientLight(0xe4dcff, 1.25);
+    // Balanced warm-white studio lighting so MToon skin stays warm, vivid, and natural (never grey/washed-out)
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.45);
     scene.add(ambientLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xb998ff, 0x161130, 0.95);
+    const hemiLight = new THREE.HemisphereLight(0xfff7f0, 0x2a233d, 0.38);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.75);
-    keyLight.position.set(1.6, 2.8, 2.7);
+    const keyLight = new THREE.DirectionalLight(0xfffaf4, 1.15);
+    keyLight.position.set(1.2, 2.3, 2.8);
     scene.add(keyLight);
 
-    const rimViolet = new THREE.DirectionalLight(0x9b6bff, 1.35);
-    rimViolet.position.set(-2.2, 1.9, -1.6);
-    scene.add(rimViolet);
-
-    const rimCyan = new THREE.DirectionalLight(0x4ee8ff, 0.95);
-    rimCyan.position.set(2.1, 1.5, -1.7);
-    scene.add(rimCyan);
+    const softBackRim = new THREE.DirectionalLight(0xc29eff, 0.25);
+    softBackRim.position.set(-1.6, 1.8, -2.0);
+    scene.add(softBackRim);
 
     // Subtle Backdrop Glow Disc behind Mira
     const auraGeo = new THREE.CircleGeometry(1.15, 48);
     const auraMat = new THREE.MeshBasicMaterial({
-      color: 0x3b2373,
+      color: 0x2c1b59,
       transparent: true,
-      opacity: 0.22
+      opacity: 0.20
     });
     const backAura = new THREE.Mesh(auraGeo, auraMat);
-    backAura.position.set(0, 1.05, -0.9);
+    backAura.position.set(0, 0.95, -0.95);
     scene.add(backAura);
 
     // Glowing Stage Rings
@@ -125,14 +120,14 @@
     scene.add(stageRing);
 
     const outerRingGeo = new THREE.RingGeometry(0.55, 0.568, 64);
-    const outerRingMat = new THREE.MeshBasicMaterial({ color: 0x4ee8ff, side: THREE.DoubleSide, transparent: true, opacity: 0.4 });
+    const outerRingMat = new THREE.MeshBasicMaterial({ color: 0x4ee8ff, side: THREE.DoubleSide, transparent: true, opacity: 0.35 });
     const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
     outerRing.rotation.x = -Math.PI / 2;
     outerRing.position.y = 0.004;
     scene.add(outerRing);
 
     const innerDiscGeo = new THREE.CircleGeometry(0.45, 64);
-    const innerDiscMat = new THREE.MeshBasicMaterial({ color: 0x191236, side: THREE.DoubleSide, transparent: true, opacity: 0.65 });
+    const innerDiscMat = new THREE.MeshBasicMaterial({ color: 0x161030, side: THREE.DoubleSide, transparent: true, opacity: 0.6 });
     const innerDisc = new THREE.Mesh(innerDiscGeo, innerDiscMat);
     innerDisc.rotation.x = -Math.PI / 2;
     innerDisc.position.y = 0.002;
@@ -141,6 +136,7 @@
     // State
     let currentVrm = null;
     let vrmWrapper = null;
+    let vrmDirSign = 1; // +1 for VRM 1.0 (+X left arm, +Z front), -1 for VRM 0.x (-X left arm, -Z front)
     let fallbackRig = null;
     let currentPose = 'idle';
     let currentExpression = 'neutral';
@@ -154,7 +150,7 @@
 
     function createFallbackAvatar() {
       const root = new THREE.Group();
-      const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe3d6, roughness: 0.5 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe0cf, roughness: 0.52 });
       const topMat = new THREE.MeshStandardMaterial({ color: 0x261a4a, roughness: 0.36, metalness: 0.16 });
       const skirtMat = new THREE.MeshStandardMaterial({ color: 0x38236e, roughness: 0.4, metalness: 0.2 });
       const cyanMat = new THREE.MeshStandardMaterial({ color: 0x4ee8ff, emissive: 0x1a7590, roughness: 0.25 });
@@ -398,6 +394,26 @@
             obj.frustumCulled = false;
           });
 
+          // Detect exact normalized bone T-pose arm orientation (+1 = VRM1/+X left arm, -1 = VRM0/-X left arm)
+          vrm.scene.updateMatrixWorld(true);
+          let detectedSign = (vrm.meta && vrm.meta.metaVersion === '0') ? -1 : 1;
+          if (vrm.humanoid) {
+            const lArm = vrm.humanoid.getNormalizedBoneNode('leftUpperArm');
+            const lHand = vrm.humanoid.getNormalizedBoneNode('leftLowerArm') || vrm.humanoid.getNormalizedBoneNode('leftHand');
+            if (lArm && lHand) {
+              const pA = new THREE.Vector3();
+              const pH = new THREE.Vector3();
+              lArm.getWorldPosition(pA);
+              lHand.getWorldPosition(pH);
+              vrm.scene.worldToLocal(pA);
+              vrm.scene.worldToLocal(pH);
+              if (Math.abs(pH.x - pA.x) > 0.01) {
+                detectedSign = (pH.x - pA.x) > 0 ? 1 : -1;
+              }
+            }
+          }
+          vrmDirSign = detectedSign;
+
           // Auto-normalize scale and center any VRM model cleanly at ground y=0
           const wrapper = new THREE.Group();
           wrapper.add(vrm.scene);
@@ -410,7 +426,7 @@
           box.getCenter(center);
 
           const modelHeight = Math.max(size.y, 0.2);
-          const targetHeight = 1.62;
+          const targetHeight = 1.56;
           const uniformScale = targetHeight / modelHeight;
 
           vrm.scene.scale.setScalar(uniformScale);
@@ -436,8 +452,11 @@
     };
 
     window.setPose = function(pose) {
-      currentPose = (pose || 'idle').toLowerCase();
-      if (currentPose === 'spin') spinAccum = 0;
+      const next = (pose || 'idle').toLowerCase();
+      if (next !== currentPose) {
+        currentPose = next;
+        if (currentPose === 'spin') spinAccum = 0;
+      }
     };
 
     window.setExpression = function(expr) {
@@ -460,122 +479,151 @@
       bone.rotation.z += (z - bone.rotation.z) * alpha;
     }
 
-    function applyPoseTargets(t, dt, alpha, getBone, hipsNode, spinTarget, isVrmModel) {
-      const armRestZ = isVrmModel ? 1.18 : 0.18;
-      const motionScale = reduceMotion ? 0.25 : 1.0;
+    function applyVrmPose(t, dt, alpha) {
+      const getBone = (n) => currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode(n) : null;
+      const hipsNode = getBone('hips');
+      const s = vrmDirSign; // +1: VRM1 (+X left, +Z front), -1: VRM0 (-X left, -Z front)
+      const motion = reduceMotion ? 0.3 : 1.0;
 
-      let hipY = isVrmModel ? 0.94 : 0.92;
+      // Natural relaxed arm-down angle: ~70 deg down from horizontal T-pose!
+      const lDownZ = -1.24 * s;
+      const rDownZ = 1.24 * s;
+
+      let wrapperY = 0;
       let hipRotX = 0, hipRotY = 0, hipRotZ = 0;
-      let spineX = 0, spineY = 0, spineZ = 0;
-      let headX = Math.sin(t * 0.9) * 0.03 * motionScale;
-      let headY = Math.sin(t * 0.6) * 0.05 * motionScale;
-      let headZ = 0;
+      let spineX = Math.sin(t * 2.0) * 0.025 * motion;
+      let spineY = 0, spineZ = 0;
+      let headX = Math.sin(t * 1.1) * 0.035 * motion;
+      let headY = Math.sin(t * 0.7) * 0.06 * motion;
+      let headZ = Math.sin(t * 0.85) * 0.03 * motion;
 
-      let lUpArmX = 0, lUpArmY = 0, lUpArmZ = armRestZ;
-      let lLoArmX = 0, lLoArmY = 0, lLoArmZ = 0.15;
-      let rUpArmX = 0, rUpArmY = 0, rUpArmZ = -armRestZ;
-      let rLoArmX = 0, rLoArmY = 0, rLoArmZ = -0.15;
+      let lUpArmX = -0.06 * s, lUpArmY = 0, lUpArmZ = lDownZ;
+      let lLoArmX = 0, lLoArmY = -0.18, lLoArmZ = 0;
+      let rUpArmX = -0.06 * s, rUpArmY = 0, rUpArmZ = rDownZ;
+      let rLoArmX = 0, rLoArmY = 0.18, rLoArmZ = 0;
 
-      let lUpLegX = 0, lLoLegX = 0;
-      let rUpLegX = 0, rLoLegX = 0;
-
-      const breathe = Math.sin(t * 2.1) * 0.02 * motionScale;
-      spineX += breathe;
+      let lUpLegX = 0, lUpLegZ = 0, lLoLegX = 0;
+      let rUpLegX = 0, rUpLegZ = 0, rLoLegX = 0;
 
       if (currentPose === 'idle' || currentPose === 'stand') {
-        lUpArmZ = armRestZ + Math.sin(t * 1.4) * 0.03 * motionScale;
-        rUpArmZ = -armRestZ - Math.sin(t * 1.4) * 0.03 * motionScale;
-        hipRotY = Math.sin(t * 0.7) * 0.04 * motionScale;
+        hipRotZ = Math.sin(t * 1.0) * 0.03 * motion;
+        hipRotY = Math.sin(t * 0.7) * 0.05 * motion;
+        spineZ = -Math.sin(t * 1.0) * 0.025 * motion;
+        lUpArmZ = lDownZ + Math.sin(t * 1.5) * 0.04 * motion;
+        rUpArmZ = rDownZ - Math.sin(t * 1.5) * 0.04 * motion;
+        lLoArmY = -0.22 - Math.sin(t * 1.3) * 0.05 * motion;
+        rLoArmY = 0.22 + Math.sin(t * 1.3) * 0.05 * motion;
       } else if (currentPose === 'talk') {
-        lUpArmX = -0.35 + Math.sin(t * 4.2) * 0.16 * motionScale;
-        lUpArmZ = armRestZ * 0.72;
-        lLoArmX = -0.55 + Math.cos(t * 4.5) * 0.18 * motionScale;
-        rUpArmX = -0.4 + Math.cos(t * 3.8) * 0.18 * motionScale;
-        rUpArmZ = -armRestZ * 0.72;
-        rLoArmX = -0.6 + Math.sin(t * 4.1) * 0.2 * motionScale;
-        headX = Math.sin(t * 3.4) * 0.07 * motionScale;
-        headY = Math.cos(t * 2.2) * 0.09 * motionScale;
+        hipRotY = Math.sin(t * 1.6) * 0.06 * motion;
+        lUpArmX = (-0.28 + Math.sin(t * 3.8) * 0.14) * s * motion;
+        lUpArmZ = (-1.05 + Math.cos(t * 2.5) * 0.08) * s;
+        lLoArmY = -0.78 - Math.sin(t * 4.4) * 0.22 * motion;
+        rUpArmX = (-0.34 + Math.cos(t * 3.4) * 0.16) * s * motion;
+        rUpArmZ = (1.02 - Math.sin(t * 2.8) * 0.08) * s;
+        rLoArmY = 0.85 + Math.cos(t * 4.1) * 0.24 * motion;
+        headX = Math.sin(t * 3.2) * 0.07 * motion;
+        headY = Math.cos(t * 2.1) * 0.10 * motion;
+        headZ = Math.sin(t * 2.6) * 0.06 * motion;
       } else if (currentPose === 'sit') {
-        hipY = isVrmModel ? 0.54 : 0.52;
-        lUpLegX = isVrmModel ? 1.35 : -1.35;
-        rUpLegX = isVrmModel ? 1.35 : -1.35;
-        lLoLegX = isVrmModel ? -1.35 : 1.35;
-        rLoLegX = isVrmModel ? -1.35 : 1.35;
-        lUpArmX = isVrmModel ? 0.35 : -0.35;
-        rUpArmX = isVrmModel ? 0.35 : -0.35;
-        lUpArmZ = armRestZ * 0.85;
-        rUpArmZ = -armRestZ * 0.85;
-        spineX = isVrmModel ? -0.06 : 0.06;
+        wrapperY = -0.40;
+        lUpLegX = -1.35 * s;
+        rUpLegX = -1.35 * s;
+        lLoLegX = 1.38 * s;
+        rLoLegX = 1.38 * s;
+        lUpLegZ = -0.06 * s;
+        rUpLegZ = 0.06 * s;
+        spineX = 0.08 * s;
+        lUpArmX = -0.35 * s;
+        rUpArmX = -0.35 * s;
+        lUpArmZ = -1.10 * s;
+        rUpArmZ = 1.10 * s;
+        lLoArmY = -0.60;
+        rLoArmY = 0.60;
       } else if (currentPose === 'walk') {
         const w = t * 5.2;
-        hipY += Math.abs(Math.sin(w)) * 0.04;
-        hipRotY = Math.sin(w) * 0.08;
-        lUpLegX = Math.sin(w) * 0.55;
-        rUpLegX = -Math.sin(w) * 0.55;
-        lLoLegX = Math.max(0, -Math.cos(w)) * 0.65 * (isVrmModel ? -1 : 1);
-        rLoLegX = Math.max(0, Math.cos(w)) * 0.65 * (isVrmModel ? -1 : 1);
-        lUpArmX = -Math.sin(w) * 0.45;
-        rUpArmX = Math.sin(w) * 0.45;
-        lUpArmZ = armRestZ * 0.92;
-        rUpArmZ = -armRestZ * 0.92;
+        wrapperY = Math.abs(Math.sin(w)) * 0.045;
+        hipRotY = Math.sin(w) * 0.10;
+        hipRotZ = Math.cos(w) * 0.04;
+        spineY = -Math.sin(w) * 0.08;
+        lUpLegX = -Math.sin(w) * 0.55 * s;
+        rUpLegX = Math.sin(w) * 0.55 * s;
+        lLoLegX = Math.max(0, -Math.cos(w)) * 0.70 * s;
+        rLoLegX = Math.max(0, Math.cos(w)) * 0.70 * s;
+        lUpArmX = Math.sin(w) * 0.45 * s;
+        rUpArmX = -Math.sin(w) * 0.45 * s;
+        lUpArmZ = -1.18 * s;
+        rUpArmZ = 1.18 * s;
+        lLoArmY = -0.35;
+        rLoArmY = 0.35;
       } else if (currentPose === 'dance') {
         const d = t * 6.0;
-        hipY += Math.abs(Math.sin(d)) * 0.06;
-        hipRotZ = Math.sin(d * 0.5) * 0.14;
-        hipRotY = Math.sin(d * 0.5) * 0.22;
-        spineZ = -Math.sin(d * 0.5) * 0.12;
+        wrapperY = Math.abs(Math.sin(d)) * 0.065;
+        hipRotZ = Math.sin(d * 0.5) * 0.16;
+        hipRotY = Math.sin(d * 0.5) * 0.24;
+        spineZ = -Math.sin(d * 0.5) * 0.14;
         headZ = Math.sin(d * 0.5) * 0.14;
         headX = Math.sin(d) * 0.08;
-        lUpArmZ = (isVrmModel ? -0.35 : 2.15) + Math.sin(d) * 0.35;
-        rUpArmZ = (isVrmModel ? 0.35 : -2.15) - Math.cos(d) * 0.35;
-        lLoArmZ = 0.65 + Math.cos(d) * 0.3;
-        rLoArmZ = -0.65 - Math.sin(d) * 0.3;
-        lUpLegX = Math.sin(d * 0.5) * 0.25;
-        rUpLegX = -Math.sin(d * 0.5) * 0.25;
+        lUpArmZ = (-0.30 + Math.sin(d) * 0.42) * s;
+        rUpArmZ = (0.30 - Math.cos(d) * 0.42) * s;
+        lUpArmX = -0.25 * s;
+        rUpArmX = -0.25 * s;
+        lLoArmY = -0.85 - Math.cos(d) * 0.35;
+        rLoArmY = 0.85 + Math.sin(d) * 0.35;
+        lUpLegX = -Math.max(0, Math.sin(d * 0.5)) * 0.32 * s;
+        rUpLegX = -Math.max(0, -Math.sin(d * 0.5)) * 0.32 * s;
+        lLoLegX = Math.max(0, Math.sin(d * 0.5)) * 0.48 * s;
+        rLoLegX = Math.max(0, -Math.sin(d * 0.5)) * 0.48 * s;
       } else if (currentPose === 'wave') {
-        rUpArmZ = isVrmModel ? -0.15 : -2.35;
-        rUpArmX = isVrmModel ? 0.2 : -0.2;
-        rLoArmZ = -0.75 + Math.sin(t * 7.5) * 0.35;
-        headZ = 0.09;
-        lUpArmZ = armRestZ;
+        // Right arm raised cheerfully beside head and waving!
+        rUpArmZ = -0.45 * s;
+        rUpArmX = -0.28 * s;
+        rLoArmZ = (-1.15 + Math.sin(t * 7.5) * 0.36) * s;
+        rLoArmY = 0.45;
+        headZ = -0.10 * s;
+        lUpArmZ = lDownZ;
+        lLoArmY = -0.25;
       } else if (currentPose === 'shy') {
-        headZ = 0.14;
-        headX = 0.12;
-        lUpArmX = isVrmModel ? 0.5 : -0.5;
-        rUpArmX = isVrmModel ? 0.5 : -0.5;
-        lUpArmZ = armRestZ * 0.62;
-        rUpArmZ = -armRestZ * 0.62;
-        lLoArmZ = -0.5;
-        rLoArmZ = 0.5;
+        headZ = 0.14 * s;
+        headX = 0.12 * s;
+        spineX = 0.06 * s;
+        lUpArmX = -0.45 * s;
+        rUpArmX = -0.45 * s;
+        lUpArmZ = -1.06 * s;
+        rUpArmZ = 1.06 * s;
+        lLoArmY = -1.25;
+        rLoArmY = 1.25;
+        lUpLegZ = 0.05 * s;
+        rUpLegZ = -0.05 * s;
       } else if (currentPose === 'think') {
-        headZ = -0.12;
-        headX = -0.06;
-        rUpArmX = isVrmModel ? 0.85 : -0.85;
-        rUpArmZ = -armRestZ * 0.45;
-        rLoArmX = isVrmModel ? 1.15 : -1.15;
+        headZ = -0.14 * s;
+        headX = -0.06 * s;
+        rUpArmX = -0.62 * s;
+        rUpArmZ = 0.92 * s;
+        rLoArmY = 1.38;
+        rLoArmZ = 0.42 * s;
+        lUpArmZ = -1.02 * s;
+        lLoArmY = -0.65;
       } else if (currentPose === 'spin') {
-        spinAccum += dt * 4.2;
-        if (spinTarget) {
-          spinTarget.rotation.y = spinAccum;
+        spinAccum += dt * 4.5;
+        if (vrmWrapper) {
+          vrmWrapper.rotation.y = spinAccum;
           if (spinAccum >= Math.PI * 2) {
-            spinTarget.rotation.y = 0;
+            vrmWrapper.rotation.y = 0;
             currentPose = 'idle';
+            notifyAndroid('pose_reset', 'idle');
           }
         }
-        lUpArmZ = armRestZ * 0.65;
-        rUpArmZ = -armRestZ * 0.65;
+        lUpArmZ = -0.82 * s;
+        rUpArmZ = 0.82 * s;
+        lLoArmY = -0.35;
+        rLoArmY = 0.35;
       }
 
-      if (currentPose !== 'spin' && spinTarget) {
-        spinTarget.rotation.y += (0 - spinTarget.rotation.y) * alpha;
+      if (currentPose !== 'spin' && vrmWrapper) {
+        vrmWrapper.rotation.y += (0 - vrmWrapper.rotation.y) * alpha;
       }
-
-      if (hipsNode && !isVrmModel) {
-        hipsNode.position.y += (hipY - hipsNode.position.y) * alpha;
-      } else if (vrmWrapper && isVrmModel && currentPose === 'sit') {
-        vrmWrapper.position.y += (-0.36 - vrmWrapper.position.y) * alpha;
-      } else if (vrmWrapper && isVrmModel) {
-        vrmWrapper.position.y += (0 - vrmWrapper.position.y) * alpha;
+      if (vrmWrapper) {
+        vrmWrapper.position.y += (wrapperY - vrmWrapper.position.y) * alpha;
       }
 
       lerpRot(hipsNode, hipRotX, hipRotY, hipRotZ, alpha);
@@ -587,17 +635,100 @@
       lerpRot(getBone('rightUpperArm'), rUpArmX, rUpArmY, rUpArmZ, alpha);
       lerpRot(getBone('rightLowerArm'), rLoArmX, rLoArmY, rLoArmZ, alpha);
 
-      lerpRot(getBone('leftUpperLeg'), lUpLegX, 0, 0, alpha);
+      lerpRot(getBone('leftUpperLeg'), lUpLegX, 0, lUpLegZ, alpha);
       lerpRot(getBone('leftLowerLeg'), lLoLegX, 0, 0, alpha);
-      lerpRot(getBone('rightUpperLeg'), rUpLegX, 0, 0, alpha);
+      lerpRot(getBone('rightUpperLeg'), rUpLegX, 0, rUpLegZ, alpha);
       lerpRot(getBone('rightLowerLeg'), rLoLegX, 0, 0, alpha);
+    }
+
+    function applyFallbackPose(t, dt, alpha) {
+      const motion = reduceMotion ? 0.3 : 1.0;
+      let hipY = 0.92;
+      let hipRotX = 0, hipRotY = 0, hipRotZ = 0;
+      let spineX = Math.sin(t * 2.1) * 0.02 * motion, spineY = 0, spineZ = 0;
+      let headX = Math.sin(t * 0.9) * 0.03 * motion;
+      let headY = Math.sin(t * 0.6) * 0.05 * motion;
+      let headZ = 0;
+
+      let lUpArmX = 0, lUpArmZ = 0.18, lLoArmX = 0, lLoArmZ = 0.15;
+      let rUpArmX = 0, rUpArmZ = -0.18, rLoArmX = 0, rLoArmZ = -0.15;
+      let lUpLegX = 0, lLoLegX = 0, rUpLegX = 0, rLoLegX = 0;
+
+      if (currentPose === 'idle' || currentPose === 'stand') {
+        lUpArmZ = 0.18 + Math.sin(t * 1.4) * 0.03 * motion;
+        rUpArmZ = -0.18 - Math.sin(t * 1.4) * 0.03 * motion;
+        hipRotY = Math.sin(t * 0.7) * 0.04 * motion;
+      } else if (currentPose === 'talk') {
+        lUpArmX = -0.35 + Math.sin(t * 4.2) * 0.16 * motion;
+        lLoArmX = -0.55 + Math.cos(t * 4.5) * 0.18 * motion;
+        rUpArmX = -0.40 + Math.cos(t * 3.8) * 0.18 * motion;
+        rLoArmX = -0.60 + Math.sin(t * 4.1) * 0.20 * motion;
+        headX = Math.sin(t * 3.4) * 0.07 * motion;
+        headY = Math.cos(t * 2.2) * 0.09 * motion;
+      } else if (currentPose === 'sit') {
+        hipY = 0.52;
+        lUpLegX = -1.35; rUpLegX = -1.35;
+        lLoLegX = 1.35; rLoLegX = 1.35;
+        lUpArmX = -0.35; rUpArmX = -0.35;
+      } else if (currentPose === 'walk') {
+        const w = t * 5.2;
+        hipY += Math.abs(Math.sin(w)) * 0.04;
+        hipRotY = Math.sin(w) * 0.08;
+        lUpLegX = Math.sin(w) * 0.55; rUpLegX = -Math.sin(w) * 0.55;
+        lLoLegX = Math.max(0, -Math.cos(w)) * 0.65; rLoLegX = Math.max(0, Math.cos(w)) * 0.65;
+        lUpArmX = -Math.sin(w) * 0.45; rUpArmX = Math.sin(w) * 0.45;
+      } else if (currentPose === 'dance') {
+        const d = t * 6.0;
+        hipY += Math.abs(Math.sin(d)) * 0.06;
+        hipRotZ = Math.sin(d * 0.5) * 0.14;
+        hipRotY = Math.sin(d * 0.5) * 0.22;
+        spineZ = -Math.sin(d * 0.5) * 0.12;
+        headZ = Math.sin(d * 0.5) * 0.14;
+        lUpArmZ = 2.15 + Math.sin(d) * 0.35;
+        rUpArmZ = -2.15 - Math.cos(d) * 0.35;
+      } else if (currentPose === 'wave') {
+        rUpArmZ = -2.35; rUpArmX = -0.2;
+        rLoArmZ = -0.75 + Math.sin(t * 7.5) * 0.35;
+        headZ = 0.09;
+      } else if (currentPose === 'shy') {
+        headZ = 0.14; headX = 0.12;
+        lUpArmX = -0.5; rUpArmX = -0.5;
+        lLoArmZ = -0.5; rLoArmZ = 0.5;
+      } else if (currentPose === 'think') {
+        headZ = -0.12; headX = -0.06;
+        rUpArmX = -0.85; rLoArmX = -1.15;
+      } else if (currentPose === 'spin') {
+        spinAccum += dt * 4.5;
+        fallbackRig.root.rotation.y = spinAccum;
+        if (spinAccum >= Math.PI * 2) {
+          fallbackRig.root.rotation.y = 0;
+          currentPose = 'idle';
+          notifyAndroid('pose_reset', 'idle');
+        }
+      }
+
+      if (currentPose !== 'spin') {
+        fallbackRig.root.rotation.y += (0 - fallbackRig.root.rotation.y) * alpha;
+      }
+      fallbackRig.hips.position.y += (hipY - fallbackRig.hips.position.y) * alpha;
+      lerpRot(fallbackRig.hips, hipRotX, hipRotY, hipRotZ, alpha);
+      lerpRot(fallbackRig.spine, spineX, spineY, spineZ, alpha);
+      lerpRot(fallbackRig.head, headX, headY, headZ, alpha);
+      lerpRot(fallbackRig.leftUpperArm, lUpArmX, 0, lUpArmZ, alpha);
+      lerpRot(fallbackRig.leftLowerArm, lLoArmX, 0, lLoArmZ, alpha);
+      lerpRot(fallbackRig.rightUpperArm, rUpArmX, 0, rUpArmZ, alpha);
+      lerpRot(fallbackRig.rightLowerArm, rLoArmX, 0, rLoArmZ, alpha);
+      lerpRot(fallbackRig.leftUpperLeg, lUpLegX, 0, 0, alpha);
+      lerpRot(fallbackRig.leftLowerLeg, lLoLegX, 0, 0, alpha);
+      lerpRot(fallbackRig.rightUpperLeg, rUpLegX, 0, 0, alpha);
+      lerpRot(fallbackRig.rightLowerLeg, rLoLegX, 0, 0, alpha);
     }
 
     function animate() {
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
-      const alpha = Math.min(1, dt * 8.0);
+      const alpha = Math.min(1, dt * 8.5);
 
       stageRing.rotation.z = t * 0.25;
       outerRing.rotation.z = -t * 0.18;
@@ -622,15 +753,7 @@
       const ih = isTalking ? talkPulse * Math.max(0, Math.cos(t * 11.0)) * 0.55 : 0;
 
       if (currentVrm) {
-        applyPoseTargets(
-          t,
-          dt,
-          alpha,
-          (name) => currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode(name) : null,
-          currentVrm.humanoid ? currentVrm.humanoid.getNormalizedBoneNode('hips') : null,
-          vrmWrapper || currentVrm.scene,
-          true
-        );
+        applyVrmPose(t, dt, alpha);
 
         if (currentVrm.expressionManager) {
           const em = currentVrm.expressionManager;
@@ -638,7 +761,7 @@
           em.setValue('aa', aa);
           em.setValue('oh', oh);
           em.setValue('ih', ih);
-          em.setValue('happy', currentExpression === 'happy' ? 0.85 : 0);
+          em.setValue('happy', (currentExpression === 'happy' || currentPose === 'dance' || currentPose === 'wave') ? 0.85 : 0);
           em.setValue('relaxed', currentExpression === 'relaxed' ? 0.8 : 0);
           em.setValue('surprised', currentExpression === 'surprised' ? 0.85 : 0);
           em.setValue('angry', currentExpression === 'angry' ? 0.75 : 0);
@@ -646,15 +769,7 @@
         }
         currentVrm.update(dt);
       } else if (fallbackRig) {
-        applyPoseTargets(
-          t,
-          dt,
-          alpha,
-          (name) => fallbackRig[name] || null,
-          fallbackRig.hips,
-          fallbackRig.root,
-          false
-        );
+        applyFallbackPose(t, dt, alpha);
         const eyeScaleY = Math.max(0.08, 1.0 - blinkVal * 0.92);
         fallbackRig.leftEye.scale.y = eyeScaleY;
         fallbackRig.rightEye.scale.y = eyeScaleY;

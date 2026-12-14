@@ -291,11 +291,12 @@ Rules:
 
         val callStyleBlock = if (isLiveVoiceCall) {
             """
-[LIVE VOICE CALL MODE]
-You are currently on a real-time live voice call with the user!
+[LIVE VOICE CALL MODE & 3D AVATAR CONTROL]
+You are currently on a real-time live voice call with the user AND visible on screen as an animated 3D avatar!
 - Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
 - Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs, pauses, and warm phrasing.
-- Call the `set_avatar_pose`, `run_phone_task`, or `save_memory` tools whenever needed without breaking flow.
+- CRITICAL MOVEMENT RULE: Whenever the user asks you to move, dance, sit, stand, walk, wave, spin, be shy, or think (e.g., "নাচো", "বসো", "দাঁড়াও", "হাত নাড়ো", "ঘোরো", "হাঁটো", "লজ্জা পাও", "नाचो", "बैठो", "खड़ी हो", "हाथ हिलाओ", "घूमो"), you MUST IMMEDIATELY call `set_avatar_pose(pose=..., expression=...)` right away before or while replying!
+- Call `run_phone_task` or `save_memory` tools whenever needed without breaking flow.
 """
         } else {
             EMBODIMENT_AND_TOOL_DIRECTIVE

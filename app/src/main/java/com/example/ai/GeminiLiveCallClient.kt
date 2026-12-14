@@ -17,6 +17,7 @@ import android.util.Base64
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
 import com.example.data.MiraLanguage
+import com.example.data.PoseIntentParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -387,13 +388,20 @@ class GeminiLiveCallClient(
             val inText = inputTrans?.optString("text").orEmpty()
             if (inText.isNotBlank()) {
                 userTranscriptBuffer.append(inText)
+                PoseIntentParser.detectPoseFromText(userTranscriptBuffer.toString())?.let { (p, e) ->
+                    callbacks.onPoseCommand(p, e)
+                }
             }
 
             val outputTrans = serverContent.optJSONObject("outputTranscription")
             val outText = outputTrans?.optString("text").orEmpty()
             if (outText.isNotBlank()) {
                 miraTranscriptBuffer.append(outText)
-                _liveCaption.value = miraTranscriptBuffer.toString().trim()
+                val fullOut = miraTranscriptBuffer.toString()
+                extractTagPose(fullOut)?.let { (p, e) ->
+                    callbacks.onPoseCommand(p, e)
+                }
+                _liveCaption.value = fullOut.replace(Regex("\\[[A-Z]+:[^\\]]+]", RegexOption.IGNORE_CASE), "").trim()
             }
 
             val modelTurn = serverContent.optJSONObject("modelTurn")
@@ -469,6 +477,9 @@ class GeminiLiveCallClient(
 
     fun sendTextDuringCall(text: String) {
         val clean = text.trim()
+        PoseIntentParser.detectPoseFromText(clean)?.let { (p, e) ->
+            callbacks.onPoseCommand(p, e)
+        }
         val ws = webSocket ?: return
         if (clean.isBlank() || !setupCompleted || isEndedByUser) return
         val msg = JSONObject().put(
@@ -487,6 +498,18 @@ class GeminiLiveCallClient(
             }
         )
         ws.send(msg.toString())
+    }
+
+    private fun extractTagPose(text: String): Pair<AvatarPose, AvatarExpression?>? {
+        val poseMatch = Regex("\\[POSE:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
+        val exprMatch = Regex("\\[EXPR:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1)?.lowercase()
+        val pose = AvatarPose.entries.firstOrNull { it.jsName == poseMatch } ?: return null
+        val expr = AvatarExpression.entries.firstOrNull {
+            it.name.lowercase() == exprMatch || it.jsName == exprMatch
+        }
+        return pose to expr
     }
 
     private fun handleToolCalls(ws: WebSocket, toolCall: JSONObject) {
@@ -544,15 +567,21 @@ class GeminiLiveCallClient(
         val text = userTranscriptBuffer.toString().trim()
         if (text.isNotBlank()) {
             userTranscriptBuffer.clear()
+            PoseIntentParser.detectPoseFromText(text)?.let { (p, e) ->
+                callbacks.onPoseCommand(p, e)
+            }
             callbacks.onUserTranscript(text)
         }
     }
 
     private fun flushMiraTranscript() {
-        val text = miraTranscriptBuffer.toString().trim()
-        if (text.isNotBlank()) {
+        val raw = miraTranscriptBuffer.toString().trim()
+        if (raw.isNotBlank()) {
             miraTranscriptBuffer.clear()
-            callbacks.onMiraTranscript(text)
+            val clean = raw.replace(Regex("\\[[A-Z]+:[^\\]]+]", RegexOption.IGNORE_CASE), "").trim()
+            if (clean.isNotBlank()) {
+                callbacks.onMiraTranscript(clean)
+            }
         }
     }
 
