@@ -498,6 +498,80 @@ class GeminiClient {
         return sb.toString()
     }
 
+    suspend fun synthesizeSweetSpeech(
+        apiKey: String,
+        text: String,
+        voiceName: String = "Leda"
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = apiKey.trim()
+            val cleanText = text.trim()
+            if (key.isBlank() || cleanText.isBlank()) error("Missing API key or text")
+
+            val modelsToTry = listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
+            var lastError: Throwable? = null
+
+            for (modelId in modelsToTry) {
+                val payload = JSONObject().apply {
+                    put("contents", JSONArray().put(
+                        JSONObject().apply {
+                            put("parts", JSONArray().put(
+                                JSONObject().put("text", "Speak warmly, naturally, and expressively: $cleanText")
+                            ))
+                        }
+                    ))
+                    put("generationConfig", JSONObject().apply {
+                        put("responseModalities", JSONArray().put("AUDIO"))
+                        put("speechConfig", JSONObject().apply {
+                            put("voiceConfig", JSONObject().apply {
+                                put("prebuiltVoiceConfig", JSONObject().apply {
+                                    put("voiceName", voiceName)
+                                })
+                            })
+                        })
+                    })
+                }
+
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+
+                val attempt = runCatching {
+                    client.newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            error(extractErrorMessage(raw) ?: "TTS HTTP ${response.code}")
+                        }
+                        val root = JSONObject(raw)
+                        val parts = root.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?: error("No TTS audio parts")
+
+                        val pcmOut = ByteArrayOutputStream()
+                        for (i in 0 until parts.length()) {
+                            val inlineData = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                            val dataB64 = inlineData.optString("data", "")
+                            if (dataB64.isNotBlank()) {
+                                val bytes = Base64.decode(dataB64, Base64.DEFAULT)
+                                pcmOut.write(bytes)
+                            }
+                        }
+                        val bytes = pcmOut.toByteArray()
+                        if (bytes.isEmpty()) error("Empty TTS audio")
+                        bytes
+                    }
+                }
+                if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
+                lastError = attempt.exceptionOrNull()
+            }
+            throw lastError ?: IllegalStateException("TTS synthesis failed")
+        }
+    }
+
     private fun extractErrorMessage(rawBody: String): String? {
         return runCatching {
             JSONObject(rawBody).optJSONObject("error")?.optString("message")

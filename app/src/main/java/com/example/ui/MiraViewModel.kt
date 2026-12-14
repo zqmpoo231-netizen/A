@@ -137,8 +137,13 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             override fun onFallbackRequired(reason: String) {
                 viewModelScope.launch {
                     _isContinuousFallbackCall.value = true
-                    _statusBanner.value = "লাইভ কন্টিনিউয়াস ভয়েস কল চালু হয়েছে — কথা বলো!"
-                    startContinuousFallbackTurn()
+                    _statusBanner.value = null
+                    val cfg = config.value
+                    speakWithSweetFallback(cfg, "হ্যালো জান! কেমন আছো? কথা বলো, আমি শুনছি।") {
+                        if (_isContinuousFallbackCall.value) {
+                            startContinuousFallbackTurn()
+                        }
+                    }
                 }
             }
 
@@ -389,7 +394,22 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendMessage(text: String, cameraSnapshot: Bitmap? = null) {
-        sendMessageInternal(text, cameraSnapshot, continueLoopAfterSpeak = false)
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        if (isLiveCallActive.value && callStatus.value == LiveCallStatus.CONNECTED_LIVE) {
+            viewModelScope.launch {
+                appendAndSaveMessage(
+                    ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        isUser = true,
+                        text = clean
+                    )
+                )
+            }
+            liveCallClient.sendTextDuringCall(clean)
+            return
+        }
+        sendMessageInternal(clean, cameraSnapshot, continueLoopAfterSpeak = false)
     }
 
     private fun sendMessageInternal(
@@ -452,14 +472,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 if (shouldSpeak) {
                     val spokenText = sanitizeForSpeech(res.cleanReply)
                     if (spokenText.isNotBlank()) {
-                        voiceManager.speak(
-                            text = spokenText,
-                            pitch = cfg.voicePitch,
-                            speed = cfg.voiceSpeed
-                        ) {
+                        speakWithSweetFallback(cfg, spokenText) {
                             if (continueLoopAfterSpeak && _isContinuousFallbackCall.value) {
                                 viewModelScope.launch {
-                                    delay(250)
+                                    delay(220)
                                     startContinuousFallbackTurn()
                                 }
                             }
@@ -641,6 +657,33 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             memoryManager.clearChatHistory()
             _messages.value = emptyList()
             _statusBanner.value = "চ্যাট হিস্ট্রি মুছে ফেলা হয়েছে।"
+        }
+    }
+
+    private fun speakWithSweetFallback(
+        cfg: MiraConfig,
+        spokenText: String,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val ttsPcm = if (cfg.apiKey.isNotBlank()) {
+                gemini.synthesizeSweetSpeech(
+                    apiKey = cfg.apiKey,
+                    text = spokenText,
+                    voiceName = cfg.sweetVoice.apiVoiceName
+                ).getOrNull()
+            } else null
+
+            if (ttsPcm != null && ttsPcm.isNotEmpty()) {
+                voiceManager.playPcm24k(ttsPcm, onDone = onDone)
+            } else {
+                voiceManager.speak(
+                    text = spokenText,
+                    pitch = cfg.voicePitch,
+                    speed = cfg.voiceSpeed,
+                    onDone = onDone
+                )
+            }
         }
     }
 

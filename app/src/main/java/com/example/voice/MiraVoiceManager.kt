@@ -8,7 +8,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,9 +20,15 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -52,6 +60,9 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
     val isEarpieceActive: StateFlow<Boolean> = _isEarpieceActive.asStateFlow()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pcmTrack: AudioTrack? = null
+    private var pcmJob: Job? = null
     private var onFinalResultCallback: ((String) -> Unit)? = null
     private var onErrorCallback: ((String) -> Unit)? = null
     private var onSpeakDoneCallback: (() -> Unit)? = null
@@ -219,8 +230,83 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
     }
 
+    fun playPcm24k(pcmBytes: ByteArray, onDone: (() -> Unit)? = null) {
+        if (pcmBytes.isEmpty()) {
+            onDone?.invoke()
+            return
+        }
+        stopSpeaking()
+        applyAudioRouting(_isEarpieceActive.value)
+        _isSpeaking.value = true
+
+        pcmJob = audioScope.launch {
+            runCatching {
+                val sampleRate = 24000
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val usage = if (_isEarpieceActive.value) {
+                    AudioAttributes.USAGE_VOICE_COMMUNICATION
+                } else {
+                    AudioAttributes.USAGE_MEDIA
+                }
+                val streamType = if (_isEarpieceActive.value) {
+                    AudioManager.STREAM_VOICE_CALL
+                } else {
+                    AudioManager.STREAM_MUSIC
+                }
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setLegacyStreamType(streamType)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                pcmTrack = track
+                track.play()
+
+                var offset = 0
+                val step = 8192
+                while (offset < pcmBytes.size && _isSpeaking.value) {
+                    val count = minOf(step, pcmBytes.size - offset)
+                    val written = track.write(pcmBytes, offset, count)
+                    if (written <= 0) break
+                    offset += written
+                }
+                runCatching {
+                    track.stop()
+                    track.release()
+                }
+                if (pcmTrack === track) pcmTrack = null
+            }
+            _isSpeaking.value = false
+            mainHandler.post { onDone?.invoke() }
+        }
+    }
+
     fun stopSpeaking() {
         onSpeakDoneCallback = null
+        pcmJob?.cancel()
+        pcmJob = null
+        runCatching {
+            pcmTrack?.pause()
+            pcmTrack?.flush()
+            pcmTrack?.stop()
+            pcmTrack?.release()
+        }
+        pcmTrack = null
         tts?.stop()
         _isSpeaking.value = false
     }
@@ -310,6 +396,8 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
     }
 
     fun release() {
+        stopSpeaking()
+        audioScope.cancel()
         sensorManager.unregisterListener(this)
         speechRecognizer?.destroy()
         speechRecognizer = null

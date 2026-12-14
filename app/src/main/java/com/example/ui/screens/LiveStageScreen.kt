@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.Call
@@ -56,7 +57,6 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -288,7 +288,7 @@ fun LiveStageScreen(
                             modifier = Modifier.testTag("toggle_earpiece_button")
                         ) {
                             Icon(
-                                imageVector = if (isEarpieceActive) Icons.Rounded.Hearing else Icons.Rounded.VolumeUp,
+                                imageVector = if (isEarpieceActive) Icons.Rounded.Hearing else Icons.AutoMirrored.Rounded.VolumeUp,
                                 contentDescription = if (isEarpieceActive) "Earpiece Active" else "Loudspeaker Active",
                                 tint = if (isEarpieceActive) SuccessMint else MaterialTheme.colorScheme.onSurface
                             )
@@ -435,7 +435,7 @@ fun LiveStageScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = if (isEarpieceActive) Icons.Rounded.Hearing else Icons.Rounded.VolumeUp,
+                                imageVector = if (isEarpieceActive) Icons.Rounded.Hearing else Icons.AutoMirrored.Rounded.VolumeUp,
                                 contentDescription = null,
                                 tint = if (isEarpieceActive) SuccessMint else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(12.dp)
@@ -642,6 +642,28 @@ fun LiveStageScreen(
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (isLiveCallActive) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val activeWave = maxOf(
+                                if (isMicMuted) 0f else micLevel,
+                                if (isSpeaking) speechIntensity else 0f
+                            ).coerceIn(0.06f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(SubtleBorder)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(activeWave)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (isSpeaking) RoseQuartz else LuminousCyan)
+                                )
+                            }
                         }
                         if (!isLiveCallActive && latestAi != null && latestAi.searchSources.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(6.dp))

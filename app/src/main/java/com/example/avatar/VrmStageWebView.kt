@@ -2,6 +2,8 @@ package com.example.avatar
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -82,6 +84,7 @@ fun VrmStageWebView(
         modifier = modifier,
         factory = { ctx ->
             WebView(ctx).apply {
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setBackgroundColor(Color.TRANSPARENT)
                 settings.apply {
                     javaScriptEnabled = true
@@ -99,7 +102,16 @@ fun VrmStageWebView(
                     },
                     "AndroidBridge"
                 )
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            post {
+                                onStatusChanged("error", consoleMessage.message() ?: "3D Render Error")
+                            }
+                        }
+                        return true
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
                         view: WebView?,
@@ -108,25 +120,59 @@ fun VrmStageWebView(
                         val url = request?.url ?: return super.shouldInterceptRequest(view, request)
                         if (url.host == "appassets.androidplatform.net") {
                             val path = url.path ?: return null
-                            if (path.startsWith("/vrm/")) {
-                                val fileName = path.removePrefix("/vrm/")
-                                val targetFile = File(File(ctx.filesDir, "vrm"), fileName)
-                                if (targetFile.exists()) {
-                                    return WebResourceResponse(
-                                        "application/octet-stream",
-                                        null,
-                                        200,
-                                        "OK",
-                                        mapOf(
-                                            "Access-Control-Allow-Origin" to "*",
-                                            "Cache-Control" to "no-store"
-                                        ),
-                                        FileInputStream(targetFile)
-                                    )
+                            val corsHeaders = mapOf(
+                                "Access-Control-Allow-Origin" to "*",
+                                "Cache-Control" to "no-store"
+                            )
+                            when {
+                                path.startsWith("/vrm/") -> {
+                                    val fileName = path.removePrefix("/vrm/")
+                                    val targetFile = File(File(ctx.filesDir, "vrm"), fileName)
+                                    if (targetFile.exists()) {
+                                        return WebResourceResponse(
+                                            "application/octet-stream",
+                                            null,
+                                            200,
+                                            "OK",
+                                            corsHeaders,
+                                            FileInputStream(targetFile)
+                                        )
+                                    }
                                 }
-                            } else if (path == "/vrm_stage.html") {
-                                val stream = ctx.assets.open("vrm_stage.html")
-                                return WebResourceResponse("text/html", "UTF-8", stream)
+
+                                path.startsWith("/vendor/") -> {
+                                    val assetPath = path.removePrefix("/")
+                                    return runCatching {
+                                        val stream = ctx.assets.open(assetPath)
+                                        val mime = if (assetPath.endsWith(".js")) {
+                                            "application/javascript"
+                                        } else {
+                                            "application/octet-stream"
+                                        }
+                                        WebResourceResponse(
+                                            mime,
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            corsHeaders,
+                                            stream
+                                        )
+                                    }.getOrNull()
+                                }
+
+                                path == "/vrm_stage.html" -> {
+                                    return runCatching {
+                                        val stream = ctx.assets.open("vrm_stage.html")
+                                        WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            corsHeaders,
+                                            stream
+                                        )
+                                    }.getOrNull()
+                                }
                             }
                         }
                         return super.shouldInterceptRequest(view, request)
@@ -135,6 +181,7 @@ fun VrmStageWebView(
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         pageLoaded = true
+                        view?.evaluateJavascript("window.forceResize && window.forceResize();", null)
                     }
                 }
                 loadUrl("https://appassets.androidplatform.net/vrm_stage.html")

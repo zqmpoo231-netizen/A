@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -11,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.util.Base64
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,23 +64,37 @@ class GeminiLiveCallClient(
     private val callbacks: LiveCallCallbacks
 ) {
 
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
+    @Volatile
     private var webSocket: WebSocket? = null
     private var audioRecord: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var audioTrack: AudioTrack? = null
-    private var micCaptureJob: Job? = null
-    private var speakingDecayJob: Job? = null
 
+    private var micCaptureJob: Job? = null
+    private var playbackJob: Job? = null
+    private var speakingDecayJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var pcmChannel = Channel<ByteArray>(Channel.UNLIMITED)
+
+    @Volatile
     private var setupCompleted = false
+
+    @Volatile
+    private var receivedAnyAudioFromModel = false
+
+    @Volatile
     private var currentEarpieceMode = false
+
+    @Volatile
     private var isEndedByUser = false
 
     private val userTranscriptBuffer = StringBuilder()
@@ -108,6 +125,8 @@ class GeminiLiveCallClient(
     private var activeVoiceName: String = "Leda"
     private var activeEnableSearch: Boolean = true
     private var useMinimalSetup = false
+    private var useLegacyMediaChunks = false
+    private var reconnectCount = 0
 
     fun startLiveSession(
         apiKey: String,
@@ -125,81 +144,121 @@ class GeminiLiveCallClient(
         activeEnableSearch = enableSearch
         currentEarpieceMode = earpieceMode
         useMinimalSetup = false
+        useLegacyMediaChunks = false
+        reconnectCount = 0
 
         candidateModels = (preferredLiveModels + listOf(
-            "gemini-4-live",
-            "gemini-3.8-live",
             "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.5-flash-native-audio-preview-09-2025",
             "gemini-live-2.5-flash-native-audio",
             "gemini-2.0-flash-live-001",
-            "gemini-2.0-flash-exp"
+            "gemini-2.0-flash-exp",
+            "gemini-4-live",
+            "gemini-3.8-live"
         )).distinct()
         candidateIndex = 0
 
         _callStatus.value = LiveCallStatus.CONNECTING
-        _liveCaption.value = "লাইভ কল কানেক্ট হচ্ছে..."
+        _liveCaption.value = "মিরার সাথে লাইভ কল কানেক্ট হচ্ছে..."
         connectNextCandidate()
     }
 
     private fun connectNextCandidate() {
         if (isEndedByUser) return
+        stopAudioWorkersOnly()
+
         if (candidateIndex >= candidateModels.size) {
             _callStatus.value = LiveCallStatus.CONNECTED_FALLBACK
-            _liveCaption.value = "হ্যান্ডস-ফ্রি কন্টিনিউয়াস কল চালু হয়েছে"
-            callbacks.onFallbackRequired("Live WebSocket unavailable; using continuous voice call.")
+            _liveCaption.value = "হ্যান্ডস-ফ্রি ভয়েস কল চালু হয়েছে — কথা বলো!"
+            callbacks.onFallbackRequired("Switching to hands-free continuous voice call.")
             return
         }
 
         val modelId = candidateModels[candidateIndex]
         setupCompleted = false
+        receivedAnyAudioFromModel = false
 
         val wsUrl =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$activeApiKey"
         val request = Request.Builder().url(wsUrl).build()
 
-        webSocket?.close(1000, "Switching")
-        webSocket = okHttp.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                sendSetupMessage(ws, modelId)
+        val oldWs = webSocket
+        webSocket = null
+        runCatching { oldWs?.close(1000, "Switching") }
+
+        lateinit var newSocket: WebSocket
+        newSocket = okHttp.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                sendSetupMessage(webSocket, modelId)
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                handleServerJson(ws, text)
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                handleServerJson(webSocket, text)
             }
 
-            override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                handleServerJson(ws, bytes.utf8())
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                handleServerJson(webSocket, bytes.utf8())
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (isEndedByUser) return
-                if (!setupCompleted) {
-                    if (!useMinimalSetup) {
-                        useMinimalSetup = true
-                    } else {
-                        useMinimalSetup = false
-                        candidateIndex++
-                    }
-                    connectNextCandidate()
-                } else {
-                    _callStatus.value = LiveCallStatus.ERROR
-                    callbacks.onCallError(t.localizedMessage ?: "লাইভ কলের সংযোগ বিচ্ছিন্ন হয়েছে।")
-                }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                handleUnexpectedDisconnect(code, reason)
             }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (isEndedByUser) return
-                if (!setupCompleted) {
-                    if (!useMinimalSetup) {
-                        useMinimalSetup = true
-                    } else {
-                        useMinimalSetup = false
-                        candidateIndex++
-                    }
-                    connectNextCandidate()
-                }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                handleUnexpectedDisconnect(-1, t.localizedMessage ?: "Network error")
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                handleUnexpectedDisconnect(code, reason)
             }
         })
+        webSocket = newSocket
+    }
+
+    private fun handleUnexpectedDisconnect(code: Int, reason: String) {
+        if (isEndedByUser) return
+        watchdogJob?.cancel()
+        webSocket = null
+
+        if (!receivedAnyAudioFromModel) {
+            // Setup or first audio packet failed on this configuration; try fallback variants
+            when {
+                !useLegacyMediaChunks && setupCompleted -> {
+                    useLegacyMediaChunks = true
+                }
+                !useMinimalSetup -> {
+                    useMinimalSetup = true
+                    useLegacyMediaChunks = false
+                }
+                else -> {
+                    useMinimalSetup = false
+                    useLegacyMediaChunks = false
+                    candidateIndex++
+                }
+            }
+            scope.launch {
+                delay(200)
+                connectNextCandidate()
+            }
+        } else if (code != 1000 && reconnectCount < 3) {
+            reconnectCount++
+            _callStatus.value = LiveCallStatus.RECONNECTING
+            _liveCaption.value = "কল রিকানেক্ট হচ্ছে... ($reason)"
+            scope.launch {
+                delay(700)
+                connectNextCandidate()
+            }
+        } else {
+            _callStatus.value = LiveCallStatus.CONNECTED_FALLBACK
+            _liveCaption.value = "হ্যান্ডস-ফ্রি ভয়েস কল চালু হয়েছে — কথা বলো!"
+            callbacks.onFallbackRequired("Live socket closed ($code: $reason); switched to continuous voice.")
+        }
     }
 
     private fun sendSetupMessage(ws: WebSocket, modelId: String) {
@@ -250,7 +309,7 @@ class GeminiLiveCallClient(
             })
             put(JSONObject().apply {
                 put("name", "run_phone_task")
-                put("description", "Perform an Android phone automation task requested by the user (e.g., open app, clear cache, adjust settings).")
+                put("description", "Perform an Android phone automation task requested by the user.")
                 put("parameters", JSONObject().apply {
                     put("type", "OBJECT")
                     put("properties", JSONObject().apply {
@@ -264,7 +323,7 @@ class GeminiLiveCallClient(
             })
             put(JSONObject().apply {
                 put("name", "save_memory")
-                put("description", "Save an important personal fact, preference, nickname, or promise about the user to long-term memory.")
+                put("description", "Save an important personal fact, preference, nickname, or promise about the user.")
                 put("parameters", JSONObject().apply {
                     put("type", "OBJECT")
                     put("properties", JSONObject().apply {
@@ -289,12 +348,22 @@ class GeminiLiveCallClient(
     private fun handleServerJson(ws: WebSocket, raw: String) {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
 
+        val errObj = root.optJSONObject("error")
+        if (errObj != null) {
+            val msg = errObj.optString("message", "Live server error")
+            handleUnexpectedDisconnect(-2, msg)
+            return
+        }
+
         if (root.has("setupComplete")) {
             setupCompleted = true
             _callStatus.value = LiveCallStatus.CONNECTED_LIVE
-            _liveCaption.value = "লাইভ কল চালু — কথা বলো..."
+            _liveCaption.value = "মিরা কল রিসিভ করেছে..."
             initAudioOutput()
+            startAudioPlaybackWorker()
             startMicStreaming()
+            sendGreetingTrigger(ws)
+            startFirstAudioWatchdog()
             return
         }
 
@@ -306,14 +375,12 @@ class GeminiLiveCallClient(
                 _aiVoiceLevel.value = 0f
             }
 
-            // Input transcription (what user said)
             val inputTrans = serverContent.optJSONObject("inputTranscription")
             val inText = inputTrans?.optString("text").orEmpty()
             if (inText.isNotBlank()) {
                 userTranscriptBuffer.append(inText)
             }
 
-            // Output transcription (what Mira said)
             val outputTrans = serverContent.optJSONObject("outputTranscription")
             val outText = outputTrans?.optString("text").orEmpty()
             if (outText.isNotBlank()) {
@@ -331,9 +398,10 @@ class GeminiLiveCallClient(
                         val mime = inlineData.optString("mimeType", "")
                         val dataB64 = inlineData.optString("data", "")
                         if (mime.startsWith("audio/pcm") && dataB64.isNotBlank()) {
-                            // Flush any buffered user speech before Mira responds
+                            receivedAnyAudioFromModel = true
+                            watchdogJob?.cancel()
                             flushUserTranscript()
-                            playPcmChunk(Base64.decode(dataB64, Base64.DEFAULT))
+                            enqueuePcmChunk(Base64.decode(dataB64, Base64.DEFAULT))
                         }
                     }
                     val textPart = part.optString("text", "")
@@ -353,6 +421,66 @@ class GeminiLiveCallClient(
         if (toolCall != null) {
             handleToolCalls(ws, toolCall)
         }
+    }
+
+    private fun sendGreetingTrigger(ws: WebSocket) {
+        val greeting = JSONObject().put(
+            "clientContent",
+            JSONObject().apply {
+                put(
+                    "turns",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put(
+                                "parts",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "text",
+                                        "(The live phone call just connected. Greet me out loud right now in 1 short, sweet, natural sentence just like picking up a real call!)"
+                                    )
+                                )
+                            )
+                        }
+                    )
+                )
+                put("turnComplete", true)
+            }
+        )
+        ws.send(greeting.toString())
+    }
+
+    private fun startFirstAudioWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
+            delay(8500)
+            if (isActive && !isEndedByUser && setupCompleted && !receivedAnyAudioFromModel) {
+                // Model connected but stayed completely silent; fail over to next candidate / continuous fallback
+                handleUnexpectedDisconnect(-3, "No audio response from live model")
+            }
+        }
+    }
+
+    fun sendTextDuringCall(text: String) {
+        val clean = text.trim()
+        val ws = webSocket ?: return
+        if (clean.isBlank() || !setupCompleted || isEndedByUser) return
+        val msg = JSONObject().put(
+            "clientContent",
+            JSONObject().apply {
+                put(
+                    "turns",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", clean)))
+                        }
+                    )
+                )
+                put("turnComplete", true)
+            }
+        )
+        ws.send(msg.toString())
     }
 
     private fun handleToolCalls(ws: WebSocket, toolCall: JSONObject) {
@@ -434,15 +562,37 @@ class GeminiLiveCallClient(
             )
             val bufferSize = maxOf(minBuf, 3200 * 2)
 
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize
-            )
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                callbacks.onCallError("মাইক্রোফোন চালু করা যায়নি।")
+            val preferredSources = if (currentEarpieceMode) {
+                listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
+            } else {
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.MIC
+                )
+            }
+
+            var recorder: AudioRecord? = null
+            for (src in preferredSources) {
+                val candidate = runCatching {
+                    AudioRecord(
+                        src,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize
+                    )
+                }.getOrNull()
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = candidate
+                    break
+                } else {
+                    runCatching { candidate?.release() }
+                }
+            }
+
+            if (recorder == null) {
+                handleUnexpectedDisconnect(-4, "Microphone unavailable")
                 return@launch
             }
             audioRecord = recorder
@@ -457,7 +607,7 @@ class GeminiLiveCallClient(
             }
 
             recorder.startRecording()
-            val chunk = ByteArray(3200) // ~100ms of 16kHz 16-bit mono
+            val chunk = ByteArray(3200) // 100ms @ 16kHz 16-bit mono
 
             while (isActive && !isEndedByUser && setupCompleted) {
                 val read = recorder.read(chunk, 0, chunk.size)
@@ -468,8 +618,8 @@ class GeminiLiveCallClient(
                     }
                     _userMicLevel.value = computePcmRms(chunk, read)
                     val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
-                    val msg = JSONObject().put(
-                        "realtimeInput",
+
+                    val realtimeObj = if (useLegacyMediaChunks) {
                         JSONObject().put(
                             "mediaChunks",
                             JSONArray().put(
@@ -478,15 +628,46 @@ class GeminiLiveCallClient(
                                     .put("data", b64)
                             )
                         )
-                    )
+                    } else {
+                        JSONObject().put(
+                            "audio",
+                            JSONObject()
+                                .put("mimeType", "audio/pcm;rate=16000")
+                                .put("data", b64)
+                        )
+                    }
+                    val msg = JSONObject().put("realtimeInput", realtimeObj)
                     webSocket?.send(msg.toString())
                 }
             }
         }
     }
 
+    private fun applyCallAudioRouting(earpiece: Boolean) {
+        runCatching {
+            if (earpiece) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val dev = audioManager.availableCommunicationDevices
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    if (dev != null) audioManager.setCommunicationDevice(dev)
+                }
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    audioManager.clearCommunicationDevice()
+                }
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = true
+                audioManager.mode = AudioManager.MODE_NORMAL
+            }
+        }
+    }
+
     private fun initAudioOutput() {
         releaseAudioTrack()
+        applyCallAudioRouting(currentEarpieceMode)
         val sampleRate = 24000
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -519,32 +700,47 @@ class GeminiLiveCallClient(
         audioTrack = AudioTrack.Builder()
             .setAudioAttributes(attrs)
             .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuf * 2, 16384))
+            .setBufferSizeInBytes(maxOf(minBuf * 2, 24576))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build().apply {
                 play()
             }
     }
 
-    private fun playPcmChunk(pcm: ByteArray) {
-        if (pcm.isEmpty()) return
-        val rms = computePcmRms(pcm, pcm.size)
-        _isAiSpeaking.value = true
-        _aiVoiceLevel.value = rms.coerceIn(0.25f, 1.0f)
+    private fun startAudioPlaybackWorker() {
+        playbackJob?.cancel()
+        pcmChannel.close()
+        pcmChannel = Channel(Channel.UNLIMITED)
+        playbackJob = scope.launch {
+            for (pcm in pcmChannel) {
+                if (!isActive || isEndedByUser) break
+                val rms = computePcmRms(pcm, pcm.size)
+                _isAiSpeaking.value = true
+                _aiVoiceLevel.value = rms.coerceIn(0.28f, 1.0f)
 
-        speakingDecayJob?.cancel()
-        speakingDecayJob = scope.launch {
-            delay(360)
-            _isAiSpeaking.value = false
-            _aiVoiceLevel.value = 0f
-        }
+                speakingDecayJob?.cancel()
+                speakingDecayJob = scope.launch {
+                    delay(420)
+                    _isAiSpeaking.value = false
+                    _aiVoiceLevel.value = 0f
+                }
 
-        runCatching {
-            audioTrack?.write(pcm, 0, pcm.size)
+                runCatching {
+                    audioTrack?.write(pcm, 0, pcm.size)
+                }
+            }
         }
     }
 
+    private fun enqueuePcmChunk(pcm: ByteArray) {
+        if (pcm.isEmpty()) return
+        pcmChannel.trySend(pcm)
+    }
+
     private fun flushAudioOutput() {
+        while (pcmChannel.tryReceive().isSuccess) {
+            // Drain queued chunks on barge-in interruption
+        }
         runCatching {
             audioTrack?.pause()
             audioTrack?.flush()
@@ -576,8 +772,7 @@ class GeminiLiveCallClient(
                 val baos = ByteArrayOutputStream()
                 resized.compress(Bitmap.CompressFormat.JPEG, 62, baos)
                 val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                val msg = JSONObject().put(
-                    "realtimeInput",
+                val realtimeObj = if (useLegacyMediaChunks) {
                     JSONObject().put(
                         "mediaChunks",
                         JSONArray().put(
@@ -586,17 +781,27 @@ class GeminiLiveCallClient(
                                 .put("data", b64)
                         )
                     )
-                )
+                } else {
+                    JSONObject().put(
+                        "video",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", b64)
+                    )
+                }
+                val msg = JSONObject().put("realtimeInput", realtimeObj)
                 webSocket?.send(msg.toString())
             }
         }
     }
 
-    fun stopSession() {
-        isEndedByUser = true
-        setupCompleted = false
+    private fun stopAudioWorkersOnly() {
+        watchdogJob?.cancel()
+        watchdogJob = null
         micCaptureJob?.cancel()
         micCaptureJob = null
+        playbackJob?.cancel()
+        playbackJob = null
         speakingDecayJob?.cancel()
         speakingDecayJob = null
 
@@ -609,10 +814,27 @@ class GeminiLiveCallClient(
         aec = null
         ns = null
         audioRecord = null
-
         releaseAudioTrack()
-        runCatching { webSocket?.close(1000, "Call ended") }
+    }
+
+    fun stopSession() {
+        isEndedByUser = true
+        setupCompleted = false
+        receivedAnyAudioFromModel = false
+        stopAudioWorkersOnly()
+
+        val ws = webSocket
         webSocket = null
+        runCatching { ws?.close(1000, "Call ended") }
+
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
 
         _callStatus.value = LiveCallStatus.IDLE
         _isAiSpeaking.value = false
@@ -647,7 +869,7 @@ class GeminiLiveCallClient(
         }
         if (count == 0) return 0f
         val rms = sqrt(sum / count).toFloat()
-        return (rms * 4.5f).coerceIn(0f, 1f)
+        return (rms * 5.0f).coerceIn(0f, 1f)
     }
 
     fun release() {
