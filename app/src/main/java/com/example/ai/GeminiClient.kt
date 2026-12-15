@@ -1,13 +1,14 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.util.Base64
-import com.example.data.AvatarExpression
-import com.example.data.AvatarPose
 import com.example.data.ChatMessage
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.SystemPrompts
+import com.example.data.VideoActionSegment
+import com.example.data.VideoClipRole
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,12 +18,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 data class GeminiChatResult(
     val cleanReply: String,
-    val pose: AvatarPose?,
-    val expression: AvatarExpression?,
+    val videoClipId: String?,
+    val stopAction: Boolean,
     val rememberFacts: List<String>,
     val automationGoal: String?,
     val searchSources: List<String>,
@@ -47,7 +49,7 @@ class GeminiClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
@@ -127,6 +129,203 @@ class GeminiClient {
         return discoverModels(apiKey, forceRefresh = true)
     }
 
+    /**
+     * Automatically samples evenly spaced keyframes from an uploaded MP4 video using MediaMetadataRetriever
+     * and asks Gemini Vision to identify every distinct posture/action/talking/idle segment and exact ms timestamps.
+     */
+    suspend fun analyzeVideoActions(
+        apiKey: String,
+        preferredModel: String,
+        videoId: String,
+        videoFile: File,
+        displayName: String,
+        durationMs: Long
+    ): Result<List<VideoActionSegment>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = apiKey.trim()
+            if (key.isBlank()) error("AI বিশ্লেষণের জন্য API Key প্রয়োজন।")
+            if (!videoFile.exists()) error("ভিডিও ফাইল পাওয়া যায়নি।")
+
+            val sampledFrames = extractSampledKeyframes(videoFile, durationMs)
+            if (sampledFrames.isEmpty()) error("ভিডিও থেকে ফ্রেম পড়া যায়নি।")
+
+            val discovered = discoverModels(key).getOrNull()
+            val candidates = buildList {
+                preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
+                discovered?.chatModels?.take(4)?.let { addAll(it) }
+                addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
+            }.distinct()
+
+            val parts = JSONArray()
+            val frameIndexSummary = StringBuilder()
+            sampledFrames.forEachIndexed { idx, (timeMs, bmp) ->
+                val secStr = "%.2f".format(timeMs / 1000.0)
+                frameIndexSummary.appendLine("Frame ${idx + 1}: ${timeMs}ms (${secStr}s)")
+                parts.put(JSONObject().put("text", "Frame ${idx + 1} at ${timeMs}ms (${secStr}s):"))
+                parts.put(
+                    JSONObject().apply {
+                        put("inline_data", JSONObject().apply {
+                            put("mime_type", "image/jpeg")
+                            put("data", bitmapToBase64(bmp, maxDim = 448))
+                        })
+                    }
+                )
+                bmp.recycle()
+            }
+
+            val instructionText = """
+You are analyzing an uploaded MP4 companion character video named "$displayName" (total duration: ${durationMs}ms).
+Below are ${sampledFrames.size} chronological keyframes extracted from the video with their exact timestamps in milliseconds:
+$frameIndexSummary
+
+Your task:
+Identify every distinct behavior/action segment in this video so an AI companion app can play the exact right segment automatically during conversations (no manual sliders!).
+- If the whole video is ONE continuous behavior (e.g. just idle breathing, just talking, just walking, or just dancing), output 1 segment covering 0 to $durationMs.
+- If a 5-15 second video contains MULTIPLE actions/transitions (for example: standing idle 0-2500ms, then waving 2500-5000ms, then smiling shyly 5000-8000ms, then talking 8000-10000ms), split it cleanly into separate segments with accurate `startMs` and `endMs`.
+
+Return ONLY a valid JSON array of 1 to 6 objects (no markdown fences):
+[
+  {
+    "role": "idle" | "talk" | "listen" | "action",
+    "title": "<short 2-5 word title in natural Bengali or English, e.g. হাসিমুখে তাকানো / কথা বলা / হাত নাড়া / নাচা>",
+    "description": "<clear description of posture, facial expression, and movement>",
+    "mood": "neutral" | "happy" | "romantic" | "shy" | "sad" | "angry" | "playful" | "excited",
+    "startMs": <integer >= 0>,
+    "endMs": <integer <= $durationMs>,
+    "isLoop": <true for continuous idle/talk/listen/walk/dance/sit/lie, false for one-time gestures like wave/kiss/jump/turn>,
+    "triggerKeywords": ["<Bengali keyword>", "<Hindi keyword>", "<English keyword>"]
+  }
+]
+
+Role classification guide:
+- "idle": calm standing/sitting/breathing/blinking/looking at camera without obvious lip movement or big action.
+- "talk": visibly speaking, moving lips/jaw naturally as if talking to someone.
+- "listen": attentive listening, nodding gently, tilting head with soft focus.
+- "action": noticeable gesture, emotion, posture shift, dance, wave, shy blush, laugh, walk, sit, lie down, blow kiss, hair fix, etc.
+Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durationMs`.
+""".trimIndent()
+
+            parts.put(JSONObject().put("text", instructionText))
+
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", parts)
+                    }
+                ))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.2)
+                    put("maxOutputTokens", 2048)
+                    put("responseMimeType", "application/json")
+                })
+            }
+
+            var lastErr: Throwable? = null
+            for (modelId in candidates) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+
+                val attempt = runCatching {
+                    client.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            error(extractErrorMessage(rawBody) ?: "Video Analysis Error (${response.code})")
+                        }
+                        val text = extractTextFromCandidate(rawBody)
+                        parseAnalyzedSegments(text, videoId, durationMs)
+                    }
+                }
+                if (attempt.isSuccess) {
+                    val segs = attempt.getOrThrow()
+                    if (segs.isNotEmpty()) return@runCatching segs
+                }
+                lastErr = attempt.exceptionOrNull()
+            }
+            throw lastErr ?: IllegalStateException("AI দিয়ে ভিডিও অ্যাকশন বিশ্লেষণ করা যায়নি।")
+        }
+    }
+
+    private fun extractSampledKeyframes(videoFile: File, durationMs: Long): List<Pair<Long, Bitmap>> {
+        val targetCount = when {
+            durationMs <= 3000L -> 5
+            durationMs <= 7000L -> 9
+            durationMs <= 12000L -> 12
+            else -> 15
+        }
+        val retriever = MediaMetadataRetriever()
+        val frames = mutableListOf<Pair<Long, Bitmap>>()
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val safeDuration = durationMs.coerceAtLeast(500L)
+            for (i in 0 until targetCount) {
+                val ratio = if (targetCount == 1) 0f else i.toFloat() / (targetCount - 1)
+                val timeMs = (ratio * (safeDuration - 120L).coerceAtLeast(0L)).toLong()
+                val timeUs = timeMs * 1000L
+                val bmp = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (bmp != null) {
+                    frames.add(timeMs to bmp)
+                }
+            }
+        } finally {
+            runCatching { retriever.release() }
+        }
+        return frames
+    }
+
+    private fun parseAnalyzedSegments(
+        rawText: String,
+        videoId: String,
+        durationMs: Long
+    ): List<VideoActionSegment> {
+        val startIdx = rawText.indexOf('[')
+        val endIdx = rawText.lastIndexOf(']')
+        val cleanJson = if (startIdx >= 0 && endIdx > startIdx) {
+            rawText.substring(startIdx, endIdx + 1)
+        } else {
+            rawText.trim()
+        }
+        val arr = JSONArray(cleanJson)
+        val parsed = mutableListOf<VideoActionSegment>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val role = VideoClipRole.fromWire(obj.optString("role", "action"))
+            val rawStart = obj.optLong("startMs", 0L).coerceIn(0L, (durationMs - 500L).coerceAtLeast(0L))
+            val rawEnd = obj.optLong("endMs", durationMs).coerceIn((rawStart + 500L).coerceAtMost(durationMs), durationMs)
+            val title = obj.optString("title", "").trim().ifBlank { role.labelBn }
+            val desc = obj.optString("description", "").trim().ifBlank { title }
+            val mood = obj.optString("mood", "neutral").trim().lowercase().ifBlank { "neutral" }
+            val defaultLoop = role != VideoClipRole.ACTION
+            val isLoop = obj.optBoolean("isLoop", defaultLoop)
+            val kwArr = obj.optJSONArray("triggerKeywords") ?: JSONArray()
+            val keywords = buildList {
+                for (k in 0 until kwArr.length()) {
+                    val word = kwArr.optString(k, "").trim()
+                    if (word.isNotBlank()) add(word)
+                }
+            }
+            parsed.add(
+                VideoActionSegment(
+                    id = "${videoId}_s${i + 1}",
+                    videoId = videoId,
+                    role = role,
+                    title = title,
+                    description = desc,
+                    mood = mood,
+                    startMs = rawStart,
+                    endMs = rawEnd,
+                    isLoop = isLoop,
+                    triggerKeywords = keywords
+                )
+            )
+        }
+        return parsed.take(6)
+    }
+
     suspend fun chatWithMira(
         config: MiraConfig,
         history: List<ChatMessage>,
@@ -157,7 +356,6 @@ class GeminiClient {
 
             var lastError: Throwable? = null
             for (modelId in candidates) {
-                // First try with google_search if enabled
                 val attempt = executeChatCall(
                     key = key,
                     modelId = modelId,
@@ -171,7 +369,6 @@ class GeminiClient {
                 val err = attempt.exceptionOrNull()
                 lastError = err
 
-                // If search tool caused a 400 error on this model, retry same model without google_search
                 val msg = err?.message.orEmpty().lowercase()
                 if (config.enableLiveSearch && (msg.contains("tool") || msg.contains("search") || msg.contains("grounding"))) {
                     val noSearchAttempt = executeChatCall(
@@ -188,7 +385,6 @@ class GeminiClient {
                 }
             }
 
-            // Force refresh model list once in case cached model list is stale
             val refreshed = discoverModels(key, forceRefresh = true).getOrNull()
             val freshTop = refreshed?.chatModels?.firstOrNull { it !in candidates }
             if (freshTop != null) {
@@ -460,32 +656,29 @@ class GeminiClient {
             }
         }
 
-        val poseRegex = Regex("\\[POSE:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
-        val exprRegex = Regex("\\[EXPR:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
+        val clipRegex = Regex("\\[CLIP:([^\\]]+)]", RegexOption.IGNORE_CASE)
+        val stopRegex = Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE)
         val rememberRegex = Regex("\\[REMEMBER:([^\\]]+)]", RegexOption.IGNORE_CASE)
         val autoRegex = Regex("\\[AUTOMATE:([^\\]]+)]", RegexOption.IGNORE_CASE)
 
-        val poseMatch = poseRegex.find(rawText)?.groupValues?.getOrNull(1)?.lowercase()
-        val exprMatch = exprRegex.find(rawText)?.groupValues?.getOrNull(1)?.lowercase()
+        val clipId = clipRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        val stopAction = stopRegex.containsMatchIn(rawText)
         val rememberFacts = rememberRegex.findAll(rawText)
             .mapNotNull { it.groupValues.getOrNull(1)?.trim()?.takeIf { f -> f.isNotBlank() } }
             .toList()
         val autoMatch = autoRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
 
-        val pose = AvatarPose.entries.firstOrNull { it.jsName == poseMatch }
-        val expr = AvatarExpression.entries.firstOrNull { it.name.lowercase() == exprMatch || it.jsName == exprMatch }
-
         val cleanText = rawText
-            .replace(poseRegex, "")
-            .replace(exprRegex, "")
+            .replace(clipRegex, "")
+            .replace(stopRegex, "")
             .replace(rememberRegex, "")
             .replace(autoRegex, "")
             .trim()
 
         return GeminiChatResult(
             cleanReply = cleanText.ifBlank { "হুম, বলো!" },
-            pose = pose,
-            expression = expr,
+            videoClipId = clipId,
+            stopAction = stopAction,
             rememberFacts = rememberFacts,
             automationGoal = autoMatch?.takeIf { it.isNotBlank() },
             searchSources = sources.distinct().take(4),
@@ -593,7 +786,8 @@ class GeminiClient {
         val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
         val resized = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, targetW, targetH, true) else bitmap
         val baos = ByteArrayOutputStream()
-        resized.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+        resized.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+        if (resized !== bitmap) resized.recycle()
         return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
 }

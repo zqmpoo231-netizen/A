@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.datastore.core.DataStore
@@ -41,8 +42,8 @@ class MiraPreferencesRepository(private val context: Context) {
         val CUSTOM_RELATIONSHIP = stringPreferencesKey("custom_relationship")
         val CUSTOM_DESCRIPTION = stringPreferencesKey("custom_description")
         val AGE_18_CONFIRMED = booleanPreferencesKey("age_18_confirmed")
-        val SELECTED_CHARACTER_ID = stringPreferencesKey("selected_character_id")
-        val IMPORTED_GLB_CHARACTERS_JSON = stringPreferencesKey("imported_glb_characters_json")
+        val USE_ORB_ONLY = booleanPreferencesKey("use_orb_only")
+        val IMPORTED_VIDEOS_JSON = stringPreferencesKey("imported_videos_json")
         val ENABLE_LIVE_SEARCH = booleanPreferencesKey("enable_live_search")
         val ENABLE_AUTO_SPEAK = booleanPreferencesKey("enable_auto_speak")
         val IS_EARPIECE_MODE = booleanPreferencesKey("is_earpiece_mode")
@@ -55,20 +56,23 @@ class MiraPreferencesRepository(private val context: Context) {
         val SELECTED_MODEL = stringPreferencesKey("selected_model")
         val RESOLVED_CHAT_MODEL = stringPreferencesKey("resolved_chat_model")
         val RESOLVED_LIVE_MODEL = stringPreferencesKey("resolved_live_model")
-        val AVATAR_FRAMING = stringPreferencesKey("avatar_framing")
     }
 
-    val glbDirectory: File
-        get() = File(context.filesDir, "glb").apply { if (!exists()) mkdirs() }
+    val videosDirectory: File
+        get() = File(context.filesDir, "videos").apply { if (!exists()) mkdirs() }
+
+    init {
+        // Remove any legacy 3D folders if upgrading
+        runCatching {
+            File(context.filesDir, "glb").deleteRecursively()
+            File(context.filesDir, "realistic").deleteRecursively()
+            File(context.filesDir, "vrm").deleteRecursively()
+        }
+    }
 
     val configFlow: Flow<MiraConfig> = context.miraDataStore.data.map { prefs ->
-        val imported = parseCharactersJson(prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON])
-        val savedId = prefs[Keys.SELECTED_CHARACTER_ID] ?: "orb_only"
-        val validId = if (savedId == "orb_only" || imported.any { it.id == savedId }) {
-            savedId
-        } else {
-            "orb_only"
-        }
+        val importedVideos = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON])
+            .filter { asset -> File(videosDirectory, asset.fileName).exists() }
 
         MiraConfig(
             apiKey = prefs[Keys.API_KEY] ?: "",
@@ -87,8 +91,8 @@ class MiraPreferencesRepository(private val context: Context) {
             customRelationship = prefs[Keys.CUSTOM_RELATIONSHIP] ?: "",
             customDescription = prefs[Keys.CUSTOM_DESCRIPTION] ?: "",
             isAge18Confirmed = prefs[Keys.AGE_18_CONFIRMED] ?: false,
-            selectedCharacterId = validId,
-            importedCharacters = imported,
+            useOrbOnly = prefs[Keys.USE_ORB_ONLY] ?: false,
+            importedVideos = importedVideos,
             enableLiveSearch = prefs[Keys.ENABLE_LIVE_SEARCH] ?: true,
             enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
             isEarpieceMode = prefs[Keys.IS_EARPIECE_MODE] ?: false,
@@ -100,8 +104,7 @@ class MiraPreferencesRepository(private val context: Context) {
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             selectedModel = prefs[Keys.SELECTED_MODEL] ?: "auto",
             resolvedChatModel = prefs[Keys.RESOLVED_CHAT_MODEL] ?: "",
-            resolvedLiveModel = prefs[Keys.RESOLVED_LIVE_MODEL] ?: "",
-            avatarFraming = prefs[Keys.AVATAR_FRAMING] ?: "full"
+            resolvedLiveModel = prefs[Keys.RESOLVED_LIVE_MODEL] ?: ""
         )
     }
 
@@ -207,102 +210,129 @@ class MiraPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun selectCharacter(characterId: String) {
-        context.miraDataStore.edit {
-            it[Keys.SELECTED_CHARACTER_ID] = characterId
-        }
+    suspend fun setUseOrbOnly(orbOnly: Boolean) {
+        context.miraDataStore.edit { it[Keys.USE_ORB_ONLY] = orbOnly }
     }
 
-    suspend fun setAvatarFraming(framing: String) {
-        val valid = if (framing == "half") "half" else "full"
-        context.miraDataStore.edit {
-            it[Keys.AVATAR_FRAMING] = valid
-        }
-    }
-
-    suspend fun importGlbFromUri(uri: Uri): Result<CharacterModelInfo> = withContext(Dispatchers.IO) {
+    /**
+     * Copies an MP4/video Uri safely into app-private storage, validates playable video duration,
+     * and returns the created ImportedVideoAsset with a safe initial segment until AI analysis completes.
+     */
+    suspend fun copyVideoFromUri(uri: Uri): Result<ImportedVideoAsset> = withContext(Dispatchers.IO) {
         runCatching {
-            val originalName = queryDisplayName(uri) ?: "character_${System.currentTimeMillis()}.glb"
-            val displayName = originalName
-                .removeSuffix(".glb")
-                .removeSuffix(".GLB")
-                .removeSuffix(".gltf")
-                .removeSuffix(".GLTF")
-            val id = "glb_${UUID.randomUUID().toString().take(8)}"
-            val safeFileName = "$id.glb"
-            val destFile = File(glbDirectory, safeFileName)
-
-            if (originalName.endsWith(".usdz", ignoreCase = true) ||
-                originalName.endsWith(".fbx", ignoreCase = true) ||
-                originalName.endsWith(".obj", ignoreCase = true)
-            ) {
-                error("শুধুমাত্র .glb ফাইল কাজ করবে (.usdz বা অন্য ফরম্যাট নয়)।")
+            val originalName = queryDisplayName(uri) ?: "mira_clip_${System.currentTimeMillis()}.mp4"
+            val cleanTitle = originalName.substringBeforeLast('.').ifBlank { "Mira Clip" }
+            val videoId = "vid_${UUID.randomUUID().toString().take(8)}"
+            val ext = originalName.substringAfterLast('.', "mp4").lowercase().let {
+                if (it in setOf("mp4", "mov", "webm", "mkv", "m4v")) it else "mp4"
             }
+            val safeFileName = "$videoId.$ext"
+            val destFile = File(videosDirectory, safeFileName)
 
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output, bufferSize = 32 * 1024)
                 }
-            } ?: error("ফাইলটি ওপেন করা যায়নি।")
+            } ?: error("ভিডিও ফাইলটি ওপেন করা যায়নি।")
 
-            if (destFile.length() < 1024) {
+            if (destFile.length() < 4096) {
                 destFile.delete()
-                error("ফাইলটি অসম্পূর্ণ বা খালি।")
+                error("ফাইলটি খালি বা অসম্পূর্ণ।")
             }
 
-            val header = ByteArray(4)
-            val readHeader = destFile.inputStream().use { it.read(header) }
-            val isGlbMagic = readHeader == 4 &&
-                header[0] == 'g'.code.toByte() &&
-                header[1] == 'l'.code.toByte() &&
-                header[2] == 'T'.code.toByte() &&
-                header[3] == 'F'.code.toByte()
-            val isGltfJson = readHeader >= 1 && header[0] == '{'.code.toByte()
-            if (!isGlbMagic && !isGltfJson) {
+            val retriever = MediaMetadataRetriever()
+            val durationMs = try {
+                retriever.setDataSource(destFile.absolutePath)
+                val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                if (hasVideo == null) {
+                    error("এটি সঠিক MP4 ভিডিও ফাইল নয়।")
+                }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } catch (e: Throwable) {
                 destFile.delete()
-                error("এটি সঠিক .glb ৩ডি ফাইল নয়। অনুগ্রহ করে .glb ফরম্যাটের ফাইল দিন।")
+                throw e
+            } finally {
+                runCatching { retriever.release() }
             }
 
-            // Clean old unused files in realistic/vrm folders if present
-            File(context.filesDir, "realistic").deleteRecursively()
-            File(context.filesDir, "vrm").deleteRecursively()
+            if (durationMs < 300L) {
+                destFile.delete()
+                error("ভিডিওটির সময় খুব ছোট বা পাঠযোগ্য নয়।")
+            }
 
-            val newChar = CharacterModelInfo(
-                id = id,
-                displayName = displayName.ifBlank { "Realistic 3D Mira" },
+            val fallbackSeg = VideoActionSegment(
+                id = "${videoId}_s1",
+                videoId = videoId,
+                role = VideoClipRole.IDLE,
+                title = cleanTitle,
+                description = "Uploaded companion clip ($cleanTitle)",
+                mood = "neutral",
+                startMs = 0L,
+                endMs = durationMs,
+                isLoop = true,
+                triggerKeywords = cleanTitle.split(Regex("[\\s_\\-]+")).filter { it.length >= 2 }
+            )
+
+            val asset = ImportedVideoAsset(
+                id = videoId,
+                displayName = cleanTitle,
                 fileName = safeFileName,
-                isBuiltIn = false
+                durationMs = durationMs,
+                segments = listOf(fallbackSeg),
+                analyzedByAi = false
             )
 
             context.miraDataStore.edit { prefs ->
-                val current = parseCharactersJson(prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON]).toMutableList()
-                current.add(newChar)
-                prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON] = encodeCharactersJson(current)
-                prefs[Keys.SELECTED_CHARACTER_ID] = newChar.id
+                val current = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON]).toMutableList()
+                current.add(asset)
+                prefs[Keys.IMPORTED_VIDEOS_JSON] = encodeVideosJson(current)
+                prefs[Keys.USE_ORB_ONLY] = false
             }
-            newChar
+            asset
         }
     }
 
-    suspend fun deleteImportedCharacter(characterId: String) = withContext(Dispatchers.IO) {
+    suspend fun updateVideoAnalysis(
+        videoId: String,
+        segments: List<VideoActionSegment>,
+        analyzedByAi: Boolean
+    ) = withContext(Dispatchers.IO) {
+        if (segments.isEmpty()) return@withContext
         context.miraDataStore.edit { prefs ->
-            val current = parseCharactersJson(prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON]).toMutableList()
-            val target = current.firstOrNull { it.id == characterId }
-            if (target != null) {
-                File(glbDirectory, target.fileName).delete()
-                current.removeAll { it.id == characterId }
-                prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON] = encodeCharactersJson(current)
-                if (prefs[Keys.SELECTED_CHARACTER_ID] == characterId) {
-                    prefs[Keys.SELECTED_CHARACTER_ID] = "orb_only"
-                }
+            val current = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON]).toMutableList()
+            val idx = current.indexOfFirst { it.id == videoId }
+            if (idx >= 0) {
+                val old = current[idx]
+                current[idx] = old.copy(
+                    segments = segments,
+                    analyzedByAi = analyzedByAi
+                )
+                prefs[Keys.IMPORTED_VIDEOS_JSON] = encodeVideosJson(current)
             }
         }
     }
 
-    fun getGlbFile(fileName: String): File? {
-        if (fileName.isBlank()) return null
-        val file = File(glbDirectory, fileName)
+    suspend fun deleteImportedVideo(videoId: String) = withContext(Dispatchers.IO) {
+        context.miraDataStore.edit { prefs ->
+            val current = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON]).toMutableList()
+            val target = current.firstOrNull { it.id == videoId }
+            if (target != null) {
+                File(videosDirectory, target.fileName).delete()
+                current.removeAll { it.id == videoId }
+                prefs[Keys.IMPORTED_VIDEOS_JSON] = encodeVideosJson(current)
+            }
+        }
+    }
+
+    fun getVideoFile(videoId: String, videos: List<ImportedVideoAsset>): File? {
+        val asset = videos.firstOrNull { it.id == videoId } ?: return null
+        val file = File(videosDirectory, asset.fileName)
         return if (file.exists()) file else null
+    }
+
+    fun getVideoFileById(videoId: String): File? {
+        val matching = videosDirectory.listFiles()?.firstOrNull { it.nameWithoutExtension == videoId }
+        return if (matching != null && matching.exists()) matching else null
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -312,19 +342,49 @@ class MiraPreferencesRepository(private val context: Context) {
         }
     }
 
-    private fun parseCharactersJson(jsonStr: String?): List<CharacterModelInfo> {
+    private fun parseVideosJson(jsonStr: String?): List<ImportedVideoAsset> {
         if (jsonStr.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(jsonStr)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val videoId = obj.getString("id")
+                    val segArr = obj.optJSONArray("segments") ?: JSONArray()
+                    val segs = buildList {
+                        for (j in 0 until segArr.length()) {
+                            val s = segArr.getJSONObject(j)
+                            val kwArr = s.optJSONArray("triggerKeywords") ?: JSONArray()
+                            val kws = buildList {
+                                for (k in 0 until kwArr.length()) {
+                                    add(kwArr.getString(k))
+                                }
+                            }
+                            add(
+                                VideoActionSegment(
+                                    id = s.getString("id"),
+                                    videoId = videoId,
+                                    role = VideoClipRole.fromWire(s.optString("role", "action")),
+                                    title = s.optString("title", "Action"),
+                                    description = s.optString("description", ""),
+                                    mood = s.optString("mood", "neutral"),
+                                    startMs = s.optLong("startMs", 0L),
+                                    endMs = s.optLong("endMs", obj.optLong("durationMs", 0L)),
+                                    isLoop = s.optBoolean("isLoop", true),
+                                    triggerKeywords = kws
+                                )
+                            )
+                        }
+                    }
                     add(
-                        CharacterModelInfo(
-                            id = obj.getString("id"),
+                        ImportedVideoAsset(
+                            id = videoId,
                             displayName = obj.getString("displayName"),
                             fileName = obj.getString("fileName"),
-                            isBuiltIn = false
+                            durationMs = obj.optLong("durationMs", 0L),
+                            segments = segs,
+                            analyzedByAi = obj.optBoolean("analyzedByAi", false),
+                            addedAt = obj.optLong("addedAt", System.currentTimeMillis())
                         )
                     )
                 }
@@ -332,14 +392,34 @@ class MiraPreferencesRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun encodeCharactersJson(list: List<CharacterModelInfo>): String {
+    private fun encodeVideosJson(list: List<ImportedVideoAsset>): String {
         val arr = JSONArray()
-        list.forEach { item ->
+        list.forEach { video ->
+            val segArr = JSONArray()
+            video.segments.forEach { seg ->
+                segArr.put(
+                    JSONObject().apply {
+                        put("id", seg.id)
+                        put("role", seg.role.wireName)
+                        put("title", seg.title)
+                        put("description", seg.description)
+                        put("mood", seg.mood)
+                        put("startMs", seg.startMs)
+                        put("endMs", seg.endMs)
+                        put("isLoop", seg.isLoop)
+                        put("triggerKeywords", JSONArray(seg.triggerKeywords))
+                    }
+                )
+            }
             arr.put(
                 JSONObject().apply {
-                    put("id", item.id)
-                    put("displayName", item.displayName)
-                    put("fileName", item.fileName)
+                    put("id", video.id)
+                    put("displayName", video.displayName)
+                    put("fileName", video.fileName)
+                    put("durationMs", video.durationMs)
+                    put("analyzedByAi", video.analyzedByAi)
+                    put("addedAt", video.addedAt)
+                    put("segments", segArr)
                 }
             )
         }

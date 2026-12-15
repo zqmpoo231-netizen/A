@@ -17,40 +17,39 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -82,12 +81,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.ai.LiveCallStatus
 import com.example.automation.AutomationState
-import com.example.avatar.GlbStageWebView
-import com.example.data.AvatarExpression
-import com.example.data.AvatarPose
+import com.example.data.ImportedVideoAsset
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
 import com.example.data.MiraMode
+import com.example.data.VideoActionSegment
 import com.example.overlay.MiraOrbService
 import com.example.ui.components.CameraPreviewBox
 import com.example.ui.components.GlowingMicOrb
@@ -103,6 +101,7 @@ import com.example.ui.theme.RoseQuartz
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.WarningAmber
+import com.example.video.Mp4StageView
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -110,10 +109,11 @@ import java.io.File
 @Composable
 fun LiveStageScreen(
     config: MiraConfig,
-    selectedGlbFile: File?,
-    currentPose: AvatarPose,
-    currentExpression: AvatarExpression,
-    glbStatus: String,
+    activeVideoSegment: VideoActionSegment?,
+    activeVideoFile: File?,
+    activeVideoAsset: ImportedVideoAsset?,
+    isAnalyzingVideo: Boolean,
+    analyzingVideoTitle: String,
     isLiveCallActive: Boolean,
     callStatus: LiveCallStatus,
     isMicMuted: Boolean,
@@ -126,8 +126,7 @@ fun LiveStageScreen(
     isOrbRunning: Boolean,
     cameraVisionEnabled: Boolean,
     isEarpieceActive: Boolean,
-    onGlbStatusChanged: (String, String) -> Unit,
-    onSelectPose: (AvatarPose) -> Unit,
+    onOneShotVideoFinished: (String) -> Unit,
     onSendMessage: (String, Bitmap?) -> Unit,
     onToggleLiveCall: ((() -> Bitmap?)?) -> Unit,
     onToggleCallMute: () -> Unit,
@@ -135,9 +134,10 @@ fun LiveStageScreen(
     onToggleCamera: (Boolean) -> Unit,
     onRegisterCameraProvider: ((() -> Bitmap?)?) -> Unit,
     onSendLiveCameraFrame: () -> Unit,
-    onImportGlbUri: (Uri) -> Unit,
-    onSelectOrbOnly: () -> Unit,
-    onSetAvatarFraming: (String) -> Unit,
+    onImportVideoUri: (Uri) -> Unit,
+    onReanalyzeVideo: (String) -> Unit,
+    onDeleteVideo: (String) -> Unit,
+    onSetUseOrbOnly: (Boolean) -> Unit,
     onStopAutomation: () -> Unit,
     onDismissBanner: () -> Unit,
     onNavigateToModes: () -> Unit,
@@ -149,12 +149,12 @@ fun LiveStageScreen(
     var snapshotProvider by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
 
     val isHindi = config.selectedLanguage == MiraLanguage.HINDI
-    val isOrbOnly = config.isOrbOnlyMode || selectedGlbFile == null
+    val showOrbOnly = config.isOrbOnlyMode || activeVideoSegment == null || activeVideoFile == null
 
-    val glbPickerLauncher = rememberLauncherForActivityResult(
+    val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onImportGlbUri(uri)
+        if (uri != null) onImportVideoUri(uri)
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -169,7 +169,6 @@ fun LiveStageScreen(
         onToggleCamera(granted)
     }
 
-    // Stream periodic camera vision frames during an active Live Call
     LaunchedEffect(isLiveCallActive, cameraVisionEnabled) {
         while (isLiveCallActive && cameraVisionEnabled) {
             delay(2400)
@@ -215,8 +214,8 @@ fun LiveStageScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // 1. Center Multi-Color Hero Aurora Orb (default until .glb added) OR Realistic 3D GLB Stage
-        if (isOrbOnly) {
+        // 1. Center Multi-Color Hero Aurora Orb OR Seamless Dual-ExoPlayer MP4 Companion Stage
+        if (showOrbOnly) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -258,34 +257,29 @@ fun LiveStageScreen(
                 }
             }
         } else {
-            GlbStageWebView(
-                glbFile = selectedGlbFile,
-                pose = currentPose,
-                expression = currentExpression,
-                framing = config.avatarFraming,
-                isSpeaking = isSpeaking,
-                speechIntensity = speechIntensity,
-                reduceMotion = config.reduceMotion,
-                onStatusChanged = onGlbStatusChanged,
+            Mp4StageView(
+                segment = activeVideoSegment,
+                videoFile = activeVideoFile,
+                totalVideoDurationMs = activeVideoAsset?.durationMs ?: 0L,
+                onOneShotFinished = onOneShotVideoFinished,
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Light top & bottom gradient vignette (kept minimal at top so face is never darkened)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to ObsidianNight.copy(alpha = 0.16f),
+                            0.0f to ObsidianNight.copy(alpha = 0.20f),
                             0.14f to Color.Transparent,
-                            0.70f to Color.Transparent,
-                            1.0f to ObsidianNight.copy(alpha = 0.90f)
+                            0.72f to Color.Transparent,
+                            1.0f to ObsidianNight.copy(alpha = 0.88f)
                         )
                     )
             )
         }
 
-        // 2. Clean LIA-style Top Header (Mode pill left, Name center, Quick Tools right)
+        // 2. Top Header & Status Banners
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -361,7 +355,7 @@ fun LiveStageScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "3D Stage Tools",
+                            contentDescription = "Video Library and Stage Tools",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
@@ -369,41 +363,34 @@ fun LiveStageScreen(
                 }
             }
 
-            if (!isOrbOnly) {
-                val isHalf = config.avatarFraming == "half"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+            AnimatedVisibility(visible = isAnalyzingVideo) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MidnightSurface.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, LuminousCyan),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MidnightSurface.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .clickable { onSetAvatarFraming(if (isHalf) "full" else "half") }
-                            .testTag("toggle_framing_pill")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isHalf) Icons.Rounded.AspectRatio else Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = LuminousCyan,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = if (isHalf) {
-                                    if (isHindi) "Half (फुल करें)" else "Half (Full করুন)"
-                                } else {
-                                    if (isHindi) "Full (हाफ करें)" else "Full (Half করুন)"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
-                            )
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LuminousCyan,
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = if (isHindi) {
+                                "AI वीडियो के एक्शन पहचान रहा है ($analyzingVideoTitle)..."
+                            } else {
+                                "AI ভিডিওর অ্যাকশন শনাক্ত করছে ($analyzingVideoTitle)..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -474,7 +461,7 @@ fun LiveStageScreen(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = ElevatedGlass.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, ErrorCoral.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -499,7 +486,7 @@ fun LiveStageScreen(
             }
         }
 
-        // 3. Bottom Controls — NO text transcripts/captions shown while speaking!
+        // 3. Bottom Controls — NO captions shown on Home screen!
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -508,8 +495,7 @@ fun LiveStageScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!isOrbOnly) {
-                // Signature LIA Glowing Call/Mic Orb positioned cleanly below the 3D .glb avatar
+            if (!showOrbOnly) {
                 GlowingMicOrb(
                     orbStyle = config.orbStyle,
                     isActive = isLiveCallActive,
@@ -533,7 +519,6 @@ fun LiveStageScreen(
             }
 
             if (isLiveCallActive) {
-                // During active Live Call ONLY: Mute, Red End Call, and Speaker/Earpiece toggle at bottom thumb reach
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -541,7 +526,6 @@ fun LiveStageScreen(
                     horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Mute Mic
                     Surface(
                         shape = CircleShape,
                         color = if (isMicMuted) WarningAmber.copy(alpha = 0.24f) else ElevatedGlass,
@@ -562,7 +546,6 @@ fun LiveStageScreen(
                         }
                     }
 
-                    // Red End Call
                     Surface(
                         shape = CircleShape,
                         color = ErrorCoral,
@@ -582,7 +565,6 @@ fun LiveStageScreen(
                         }
                     }
 
-                    // Speaker / Earpiece Switch (ONLY visible during call!)
                     Surface(
                         shape = CircleShape,
                         color = if (isEarpieceActive) SuccessMint.copy(alpha = 0.22f) else ElevatedGlass,
@@ -604,7 +586,6 @@ fun LiveStageScreen(
                     }
                 }
             } else {
-                // LIA-style clean "Ask me anything..." pill bar + compact quick pills
                 Surface(
                     shape = RoundedCornerShape(30.dp),
                     color = MidnightSurface.copy(alpha = 0.92f),
@@ -673,7 +654,7 @@ fun LiveStageScreen(
                     }
                 }
 
-                // Slim bottom quick pills (Chat, .glb / Pose, Camera)
+                // Slim bottom quick pills (Chat, Videos, Camera)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
@@ -686,14 +667,13 @@ fun LiveStageScreen(
                         onClick = onNavigateToChat
                     )
                     QuickStageChip(
-                        icon = if (isOrbOnly) Icons.Rounded.FileUpload else Icons.Rounded.AccessibilityNew,
-                        label = if (isOrbOnly) {
-                            if (isHindi) ".glb जोड़ें" else ".glb যোগ"
-                        } else {
-                            currentPose.label
+                        icon = if (config.importedVideos.isEmpty()) Icons.Rounded.FileUpload else Icons.Rounded.Movie,
+                        label = when {
+                            config.importedVideos.isEmpty() -> if (isHindi) "MP4 जोड़ें" else "ভিডিও যোগ"
+                            else -> if (isHindi) "${config.importedVideos.size} वीडियो" else "${config.importedVideos.size}টি ভিডিও"
                         },
-                        active = !isOrbOnly && currentPose != AvatarPose.IDLE,
-                        tag = "quick_pose_chip",
+                        active = !showOrbOnly,
+                        tag = "quick_video_chip",
                         onClick = { showStageToolsSheet = true }
                     )
                     QuickStageChip(
@@ -728,6 +708,8 @@ fun LiveStageScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 540.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -738,144 +720,167 @@ fun LiveStageScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isHindi) "3D कैरेक्टर (.glb) और टूल्स" else "৩ডি ক্যারেক্টার (.glb) ও টুলস",
+                        text = if (isHindi) "AI MP4 वीडियो लाइब्रेरी" else "AI MP4 ভিডিও লাইব্রেরি",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (isOrbOnly) "Aurora Orb" else glbStatus,
+                        text = "${config.importedVideos.size} ভিডিও • ${config.allVideoSegments.size} অ্যাকশন",
                         style = MaterialTheme.typography.labelSmall,
                         color = SuccessMint
                     )
                 }
 
-                if (isOrbOnly) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = ElevatedGlass,
-                        border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (isHindi) {
-                                "जब तक कोई .glb 3D मॉडल नहीं जोड़ा जाता, Aurora Orb दिखेगा। Avaturn.me या Sketchfab से रिग्ड .glb फ़ाइल जोड़ें।"
-                            } else {
-                                "যতক্ষণ কোনো .glb ৩ডি মডেল যোগ না করা হবে, ততক্ষণ Aurora Orb দেখাবে। Avaturn.me বা Sketchfab থেকে রিগড .glb ফাইল যোগ করতে পারেন।"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                } else {
-                    // Full Body vs Half Body quick framing toggle
-                    val isHalf = config.avatarFraming == "half"
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AssistChip(
-                            onClick = {
-                                onSetAvatarFraming("full")
-                                showStageToolsSheet = false
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.AspectRatio,
-                                    contentDescription = null,
-                                    tint = if (!isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text("Full Body") },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = if (!isHalf) LuminousCyan.copy(alpha = 0.2f) else ElevatedGlass,
-                                labelColor = if (!isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurface
-                            ),
-                            border = BorderStroke(1.dp, if (!isHalf) LuminousCyan else SubtleBorder),
-                            modifier = Modifier.testTag("framing_full_chip")
-                        )
-                        AssistChip(
-                            onClick = {
-                                onSetAvatarFraming("half")
-                                showStageToolsSheet = false
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = if (isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text("Half Body") },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = if (isHalf) LuminousCyan.copy(alpha = 0.2f) else ElevatedGlass,
-                                labelColor = if (isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurface
-                            ),
-                            border = BorderStroke(1.dp, if (isHalf) LuminousCyan else SubtleBorder),
-                            modifier = Modifier.testTag("framing_half_chip")
-                        )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AvatarPose.entries.filter { it != AvatarPose.TALK }.forEach { pose ->
-                            val selected = currentPose == pose
-                            AssistChip(
-                                onClick = {
-                                    onSelectPose(pose)
-                                    showStageToolsSheet = false
-                                },
-                                label = { Text(pose.label) },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = if (selected) LiaViolet.copy(alpha = 0.28f) else ElevatedGlass,
-                                    labelColor = if (selected) LiaGlowViolet else MaterialTheme.colorScheme.onSurface
-                                ),
-                                border = BorderStroke(1.dp, if (selected) LiaGlowViolet else SubtleBorder),
-                                modifier = Modifier.testTag("pose_chip_${pose.jsName}")
-                            )
-                        }
-                    }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ElevatedGlass,
+                    border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isHindi) {
+                            "जितने चाहें MP4 वीडियो जोड़ें। AI खुद हर वीडियो के एक्शन और समय पहचान लेगी और आपकी बातों के हिसाब से सही क्लिप चलाएगी—कोई मैनुअल स्लाइडर नहीं।"
+                        } else {
+                            "যত খুশি MP4 ভিডিও যোগ করুন। AI নিজেই প্রতিটি ভিডিওর অ্যাকশন ও সময় চিনে নিবে এবং আপনার কথা বলার সাথে মিলিয়ে ঠিক সময়মতো অ্যাকশন চালাবে—হাত দিয়ে টানার দরকার নেই।"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = {
                             showStageToolsSheet = false
-                            glbPickerLauncher.launch(arrayOf("*/*"))
+                            videoPickerLauncher.launch(arrayOf("video/*"))
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("import_glb_button")
+                            .testTag("import_video_button")
                     ) {
                         Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = LuminousCyan)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isHindi) "नया .glb जोड़ें" else "নতুন .glb যোগ",
+                            text = if (isHindi) "नया MP4 जोड़ें" else "নতুন MP4 যোগ",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    if (!isOrbOnly) {
+                    if (config.importedVideos.isNotEmpty()) {
                         OutlinedButton(
                             onClick = {
+                                onSetUseOrbOnly(!config.useOrbOnly)
                                 showStageToolsSheet = false
-                                onSelectOrbOnly()
                             },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("switch_orb_only_button")
+                                .testTag("toggle_orb_video_mode_button")
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoseQuartz)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Aurora Orb",
+                                text = if (config.useOrbOnly) "ভিডিও চালু" else "Aurora Orb",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                }
+
+                if (config.importedVideos.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        config.importedVideos.forEach { video ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = ElevatedGlass,
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Movie,
+                                            contentDescription = null,
+                                            tint = LuminousCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = video.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val sec = "%.1fs".format(video.durationMs / 1000f)
+                                            Text(
+                                                text = if (video.analyzedByAi) {
+                                                    "$sec • AI শনাক্ত ${video.segments.size}টি অ্যাকশন"
+                                                } else {
+                                                    "$sec • AI বিশ্লেষণ বাকি (রিফ্রেশ ট্যাপ করুন)"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (video.analyzedByAi) SuccessMint else WarningAmber
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onReanalyzeVideo(video.id) },
+                                            modifier = Modifier.testTag("reanalyze_video_${video.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Re-analyze video with AI",
+                                                tint = LuminousCyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteVideo(video.id) },
+                                            modifier = Modifier.testTag("delete_video_${video.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete video",
+                                                tint = RoseQuartz,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        video.segments.forEach { seg ->
+                                            val startSec = "%.1f".format(seg.startMs / 1000f)
+                                            val endSec = "%.1f".format(seg.endMs / 1000f)
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = LiaViolet.copy(alpha = 0.22f),
+                                                border = BorderStroke(1.dp, LiaGlowViolet.copy(alpha = 0.5f))
+                                            ) {
+                                                Text(
+                                                    text = "${seg.title} (${startSec}–${endSec}s)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

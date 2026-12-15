@@ -111,45 +111,50 @@ enum class MiraResponseStyle(val id: String, val title: String, val instruction:
     }
 }
 
-enum class AvatarPose(val jsName: String, val label: String) {
-    IDLE("idle", "Idle"),
-    TALK("talk", "Talking"),
-    STAND("stand", "Stand"),
-    SIT("sit", "Sit"),
-    WALK("walk", "Walk"),
-    RUN("run", "Run"),
-    LIE("lie", "Lie"),
-    DANCE("dance", "Dance"),
-    WAVE("wave", "Wave"),
-    SPIN("spin", "Spin"),
-    JUMP("jump", "Jump"),
-    CLAP("clap", "Clap"),
-    SHY("shy", "Shy"),
-    THINK("think", "Think")
+enum class VideoClipRole(val wireName: String, val labelBn: String, val labelHi: String) {
+    IDLE("idle", "স্বাভাবিক / অপেক্ষা", "सामान्य / इंतज़ार"),
+    TALK("talk", "কথা বলা", "बात करना"),
+    LISTEN("listen", "মনোযোগে শোনা", "ध्यान से सुनना"),
+    ACTION("action", "অ্যাকশন", "एक्शन");
+
+    companion object {
+        fun fromWire(value: String?): VideoClipRole = when (value?.trim()?.lowercase()) {
+            "idle" -> IDLE
+            "talk", "talking", "speak", "speaking" -> TALK
+            "listen", "listening" -> LISTEN
+            else -> ACTION
+        }
+    }
 }
 
-enum class AvatarExpression(val jsName: String, val label: String) {
-    NEUTRAL("neutral", "Neutral"),
-    HAPPY("happy", "Happy"),
-    RELAXED("relaxed", "Relaxed"),
-    SURPRISED("surprised", "Surprised"),
-    SHY("relaxed", "Blush"),
-    ANGRY("angry", "Moody"),
-    SAD("sad", "Soft")
-}
+data class VideoActionSegment(
+    val id: String,
+    val videoId: String,
+    val role: VideoClipRole,
+    val title: String,
+    val description: String,
+    val mood: String = "neutral",
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val isLoop: Boolean = true,
+    val triggerKeywords: List<String> = emptyList()
+)
 
-data class CharacterModelInfo(
+data class ImportedVideoAsset(
     val id: String,
     val displayName: String,
     val fileName: String,
-    val isBuiltIn: Boolean = false
+    val durationMs: Long,
+    val segments: List<VideoActionSegment>,
+    val analyzedByAi: Boolean = false,
+    val addedAt: Long = System.currentTimeMillis()
 )
 
 data class ChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
-    val poseApplied: AvatarPose? = null,
+    val videoClipTitle: String? = null,
     val searchSources: List<String> = emptyList(),
     val automationTask: String? = null,
     val timestamp: Long = System.currentTimeMillis()
@@ -172,8 +177,8 @@ data class MiraConfig(
     val customRelationship: String = "",
     val customDescription: String = "",
     val isAge18Confirmed: Boolean = false,
-    val selectedCharacterId: String = "orb_only",
-    val importedCharacters: List<CharacterModelInfo> = emptyList(),
+    val useOrbOnly: Boolean = false,
+    val importedVideos: List<ImportedVideoAsset> = emptyList(),
     val enableLiveSearch: Boolean = true,
     val enableAutoSpeak: Boolean = true,
     val isEarpieceMode: Boolean = false,
@@ -185,61 +190,87 @@ data class MiraConfig(
     val onboardingCompleted: Boolean = false,
     val selectedModel: String = "auto",
     val resolvedChatModel: String = "",
-    val resolvedLiveModel: String = "",
-    val avatarFraming: String = "full"
+    val resolvedLiveModel: String = ""
 ) {
     val isOrbOnlyMode: Boolean
-        get() = selectedCharacterId == "orb_only" ||
-            importedCharacters.none { it.id == selectedCharacterId }
+        get() = useOrbOnly || importedVideos.isEmpty()
 
-    val allCharacters: List<CharacterModelInfo>
-        get() = buildList {
-            add(
-                CharacterModelInfo(
-                    id = "orb_only",
-                    displayName = "Aurora Orb (No 3D Model)",
-                    fileName = "",
-                    isBuiltIn = true
-                )
-            )
-            addAll(importedCharacters)
-        }
+    val allVideoSegments: List<VideoActionSegment>
+        get() = importedVideos.flatMap { it.segments }
 }
 
-object PoseIntentParser {
-    private val stopWords = listOf("থামো", "থাম", "চুপ কর", "বন্ধ কর", "রুখো", "रुको", "रुक जा", "stop moving", "stand still")
-    private val runWords = listOf("দৌড়াও", "দৌড়াও", "দৌড়া", "দৌড়া", "দৌড়", "দৌড়", "भागो", "दौड़ो", "दौड़", "run")
-    private val lieWords = listOf("শুয়ে", "শুয়ে", "শোও", "শুতে", "ঘুমাও", "লেট जा", "लेट जाओ", "लेट", "सो जाओ", "lie down", "lay down")
-    private val sitWords = listOf("বসো", "বসে প", "বসে যা", "বইসো", "बैठो", "बैठ जा", "sit down", "take a seat")
-    private val standWords = listOf("দাঁড়াও", "দাঁড়াও", "উঠে দাঁড়", "উঠে দাঁড়", "সোজা হ", "खड़ी हो", "खड़े हो", "stand up")
-    private val danceWords = listOf("নাচো", "নাচ", "ড্যান্স", "नाचो", "नाच", "डांस", "dance")
-    private val walkWords = listOf("হাঁটো", "হাঁট", "টহল", "টহলাও", "टहलो", "पैदल", "walk")
-    private val waveWords = listOf("হাত নাড়", "হাত নাড়", "হাত নেড়", "হাত নেড়", "हाथ हिल", "wave")
-    private val spinWords = listOf("ঘোরো", "ঘুরো", "ঘুরে দেখা", "পাক খা", "गोल घूम", "घूमो", "घूम जा", "spin", "turn around")
-    private val jumpWords = listOf("লাফাও", "লাফ দাও", "লাফ", "कूदो", "jump")
-    private val clapWords = listOf("তালি", "হাততালি", "ताली", "clap")
-    private val shyWords = listOf("লজ্জা", "शर्मा", "शर्म", "shy", "blush")
-    private val thinkWords = listOf("ভাবো", "চিন্তা কর", "सोचो", "think")
+object VideoActionSelector {
+    private val stopWords = listOf(
+        "থামো", "থাম", "বন্ধ কর", "স্বাভাবিক হ", "রুখো", "আগের মতো",
+        "रुको", "रुक जा", "बंद करो", "सामान्य हो जाओ",
+        "stop moving", "stand still", "back to normal"
+    )
 
-    fun detectPoseFromText(raw: String): Pair<AvatarPose, AvatarExpression?>? {
-        val text = raw.trim().lowercase()
-        if (text.isBlank()) return null
-        return when {
-            stopWords.any { text.contains(it) } -> AvatarPose.IDLE to AvatarExpression.NEUTRAL
-            runWords.any { text.contains(it) } -> AvatarPose.RUN to AvatarExpression.HAPPY
-            lieWords.any { text.contains(it) } -> AvatarPose.LIE to AvatarExpression.RELAXED
-            danceWords.any { text.contains(it) } -> AvatarPose.DANCE to AvatarExpression.HAPPY
-            jumpWords.any { text.contains(it) } -> AvatarPose.JUMP to AvatarExpression.HAPPY
-            clapWords.any { text.contains(it) } -> AvatarPose.CLAP to AvatarExpression.HAPPY
-            spinWords.any { text.contains(it) } -> AvatarPose.SPIN to AvatarExpression.HAPPY
-            waveWords.any { text.contains(it) } -> AvatarPose.WAVE to AvatarExpression.HAPPY
-            sitWords.any { text.contains(it) } -> AvatarPose.SIT to AvatarExpression.RELAXED
-            standWords.any { text.contains(it) } -> AvatarPose.STAND to AvatarExpression.NEUTRAL
-            walkWords.any { text.contains(it) } -> AvatarPose.WALK to AvatarExpression.HAPPY
-            shyWords.any { text.contains(it) } -> AvatarPose.SHY to AvatarExpression.SHY
-            thinkWords.any { text.contains(it) } -> AvatarPose.THINK to AvatarExpression.NEUTRAL
-            else -> null
+    fun isStopCommand(raw: String): Boolean {
+        val lower = raw.trim().lowercase()
+        if (lower.isBlank()) return false
+        return stopWords.any { lower.contains(it) }
+    }
+
+    fun pickIdleSegment(segments: List<VideoActionSegment>): VideoActionSegment? {
+        if (segments.isEmpty()) return null
+        return segments.firstOrNull { it.role == VideoClipRole.IDLE }
+            ?: segments.firstOrNull { it.role == VideoClipRole.LISTEN }
+            ?: segments.first()
+    }
+
+    fun pickListenSegment(segments: List<VideoActionSegment>): VideoActionSegment? {
+        if (segments.isEmpty()) return null
+        return segments.firstOrNull { it.role == VideoClipRole.LISTEN }
+            ?: segments.firstOrNull { it.role == VideoClipRole.IDLE }
+            ?: segments.first()
+    }
+
+    fun pickTalkSegment(
+        segments: List<VideoActionSegment>,
+        preferredMood: String? = null
+    ): VideoActionSegment? {
+        if (segments.isEmpty()) return null
+        val talkClips = segments.filter { it.role == VideoClipRole.TALK }
+        if (talkClips.isNotEmpty()) {
+            if (!preferredMood.isNullOrBlank()) {
+                talkClips.firstOrNull { it.mood.equals(preferredMood, ignoreCase = true) }?.let { return it }
+            }
+            return talkClips.first()
         }
+        return pickIdleSegment(segments)
+    }
+
+    /**
+     * Exact keyword-based match against ONLY user-uploaded segments so Mira never triggers
+     * random unrelated movements. Returns null if no strong match exists.
+     */
+    fun findExplicitSegmentMatch(raw: String, segments: List<VideoActionSegment>): VideoActionSegment? {
+        val text = raw.trim().lowercase()
+        if (text.length < 2 || segments.isEmpty()) return null
+
+        var best: VideoActionSegment? = null
+        var bestScore = 0
+
+        for (seg in segments) {
+            if (seg.role == VideoClipRole.IDLE || seg.role == VideoClipRole.LISTEN) continue
+            var score = 0
+            for (kw in seg.triggerKeywords) {
+                val cleanKw = kw.trim().lowercase()
+                if (cleanKw.length >= 2 && text.contains(cleanKw)) {
+                    score += if (cleanKw.length >= 4) 3 else 2
+                }
+            }
+            val titleLower = seg.title.trim().lowercase()
+            if (titleLower.length >= 3 && text.contains(titleLower)) {
+                score += 4
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = seg
+            }
+        }
+        return if (bestScore >= 2) best else null
     }
 }
 

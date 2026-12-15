@@ -55,7 +55,7 @@ fun orbPalette(style: MiraOrbStyle): Triple<Color, Color, Color> = when (style) 
 }
 
 /**
- * Large, ultra-smooth multi-color LIA-style Hero Aurora Orb shown center-stage when no .glb model is loaded.
+ * Large, ultra-smooth multi-color LIA-style Hero Aurora Orb shown center-stage when no MP4 video is active.
  * Blooms, shifts colors, and pulses fluidly as Mira speaks and listens.
  */
 @Composable
@@ -302,7 +302,7 @@ fun HeroAuroraOrb(
 }
 
 /**
- * Compact LIA-style glowing circular Call / Mic Orb used beneath the 3D GLB avatar.
+ * Compact LIA-style glowing circular Call / Mic Orb used beneath the MP4 companion video.
  */
 @Composable
 fun GlowingMicOrb(

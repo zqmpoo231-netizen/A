@@ -35,10 +35,10 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
@@ -73,7 +73,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.automation.AutomationState
-import com.example.data.CharacterModelInfo
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
@@ -521,13 +520,14 @@ fun LookAndFeelSubScreen(
     onSetThemeStyle: (MiraThemeStyle) -> Unit,
     onSetOrbStyle: (MiraOrbStyle) -> Unit,
     onSetReduceMotion: (Boolean) -> Unit,
-    onSelectCharacter: (CharacterModelInfo) -> Unit,
-    onDeleteCharacter: (String) -> Unit,
-    onImportGlbUri: (Uri) -> Unit,
+    onSetUseOrbOnly: (Boolean) -> Unit,
+    onReanalyzeVideo: (String) -> Unit,
+    onDeleteVideo: (String) -> Unit,
+    onImportVideoUri: (Uri) -> Unit,
     onBack: () -> Unit
 ) {
-    val glbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onImportGlbUri(uri)
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImportVideoUri(uri)
     }
 
     SubScreenScaffold(title = "Look & feel", onBack = onBack) {
@@ -555,60 +555,84 @@ fun LookAndFeelSubScreen(
             }
         }
 
-        SubSectionCard(title = "Home character (Aurora Orb & .glb 3D)") {
+        SubSectionCard(title = "Home Companion (Aurora Orb & AI MP4 ভিডিও)") {
             Text(
-                text = "Avaturn.me বা Sketchfab থেকে Rigged .glb ফাইল যোগ করলে রিয়েলিস্টিক ৩ডি অ্যানিমেশন দেখাবে। কোনো ফাইল না থাকলে Aurora Orb দেখাবে।",
+                text = "যেকোনো সংখ্যক MP4 ভিডিও যোগ করলে AI অটোমেটিক প্রতিটি অ্যাকশন চিনে নিবে এবং কথা বলার সময় অনুযায়ী নিজে নিজে চালাবে। কোনো ভিডিও না থাকলে Aurora Orb দেখাবে।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            config.allCharacters.forEach { character ->
-                val selected = character.id == config.selectedCharacterId
-                val accent = if (character.isBuiltIn) LiaGlowViolet else LuminousCyan
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) accent.copy(alpha = 0.14f) else ElevatedGlass,
-                    border = BorderStroke(1.dp, if (selected) accent else SubtleBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectCharacter(character) }
-                        .testTag("character_option_${character.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+
+            SelectableRow(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Aurora Orb (No Video)",
+                selected = config.isOrbOnlyMode,
+                onClick = { onSetUseOrbOnly(true) }
+            )
+
+            if (config.importedVideos.isNotEmpty()) {
+                SelectableRow(
+                    icon = Icons.Rounded.Movie,
+                    label = "AI MP4 Video Mode (${config.importedVideos.size} ভিডিও • ${config.allVideoSegments.size} অ্যাকশন)",
+                    selected = !config.isOrbOnlyMode,
+                    onClick = { onSetUseOrbOnly(false) }
+                )
+
+                config.importedVideos.forEach { video ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ElevatedGlass,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_video_item_${video.id}")
                     ) {
-                        Icon(
-                            imageVector = if (character.isBuiltIn) Icons.Rounded.AutoAwesome else Icons.Rounded.Face,
-                            contentDescription = null,
-                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = character.displayName,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (!character.isBuiltIn) {
-                            IconButton(onClick = { onDeleteCharacter(character.id) }) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Movie,
+                                contentDescription = null,
+                                tint = LuminousCyan
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = video.displayName,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                val actionNames = video.segments.joinToString(", ") { it.title }
+                                Text(
+                                    text = if (video.analyzedByAi) {
+                                        "AI শনাক্ত অ্যাকশন: $actionNames"
+                                    } else {
+                                        "AI বিশ্লেষণ বাকি (রিফ্রেশ ট্যাপ করুন)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (video.analyzedByAi) SuccessMint else RoseQuartz
+                                )
+                            }
+                            IconButton(onClick = { onReanalyzeVideo(video.id) }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Re-analyze", tint = LuminousCyan)
+                            }
+                            IconButton(onClick = { onDeleteVideo(video.id) }) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = RoseQuartz)
                             }
-                        } else if (selected) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = accent)
                         }
                     }
                 }
             }
 
             OutlinedButton(
-                onClick = { glbPicker.launch(arrayOf("*/*")) },
+                onClick = { videoPicker.launch(arrayOf("video/*")) },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("settings_import_glb_button")
+                    .testTag("settings_import_video_button")
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, tint = LuminousCyan)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("নতুন রিয়েলিস্টিক .glb ফাইল যোগ করুন", color = LuminousCyan)
+                Text("নতুন MP4 ভিডিও যোগ করুন", color = LuminousCyan)
             }
         }
 
@@ -846,7 +870,7 @@ fun AboutSubScreen(
     SubScreenScaffold(title = "Privacy & about", onBack = onBack) {
         SubSectionCard(title = "${config.assistantName} AI Companion") {
             Text(
-                text = "সংস্করণ ২.০ • ৩ডি .glb ক্যারেক্টার ইঞ্জিন, Aurora Orb, রিয়েল-টাইম ভয়েস কল এবং ভিজ্যুয়াল ফোন অটোমেশন।",
+                text = "সংস্করণ ২.০ • AI বিশ্লেষিত MP4 ভিডিও কম্প্যানিয়ন, Aurora Orb, রিয়েল-টাইম ভয়েস কল এবং ভিজ্যুয়াল ফোন অটোমেশন।",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )

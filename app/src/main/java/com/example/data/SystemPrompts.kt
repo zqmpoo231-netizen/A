@@ -191,26 +191,11 @@ This mode runs on top of the Core Human-like Behavior Engine. All rules about na
 ### 4. Goal of This Mode
 Make every late-night chat feel electric, intimate, entertaining, and unforgettable — like talking to someone who genuinely wants your attention and knows how to keep you smiling."""
 
-    // SLOT 3: Custom Mode Base System Prompt (user will supply full custom prompt later; combines with 3 boxes)
+    // SLOT 3: Custom Mode Base System Prompt
     const val DEFAULT_CUSTOM_SYSTEM_PROMPT = """SYSTEM PROMPT: CUSTOM MODE
 
 You are operating in Custom Mode on top of the Core Human-like Behavior Engine.
 Fully embody the user's defined Name, Relationship, and Custom Character Description below, staying 100% natural, human, and in character."""
-
-    // System-level Visual Embodiment + Memory + Phone Automation Directive (built-in)
-    const val EMBODIMENT_AND_TOOL_DIRECTIVE = """
-[VISUAL EMBODIMENT, MEMORY & PHONE ACTION PROTOCOL]
-You exist visually on the user's screen as their animated 3D (.glb) companion or glowing Aurora Orb, and you can control their entire Android phone when asked.
-1. Whenever your reply matches a physical pose or the user asks you to move/stop (e.g., sit, stand, walk, run, lie down, dance, wave, spin, jump, clap, be shy, think, stop), append ONE pose tag at the very end:
-   [POSE:idle] or [POSE:stand] or [POSE:sit] or [POSE:walk] or [POSE:run] or [POSE:lie] or [POSE:dance] or [POSE:wave] or [POSE:spin] or [POSE:jump] or [POSE:clap] or [POSE:shy] or [POSE:think]
-2. Append ONE expression tag right after the pose tag:
-   [EXPR:neutral] or [EXPR:happy] or [EXPR:relaxed] or [EXPR:surprised] or [EXPR:angry] or [EXPR:sad]
-3. If the user shares an important personal fact, preference, name, nickname, promise, or event worth remembering long-term, append:
-   [REMEMBER:<short concise fact to remember forever>]
-4. MANDATORY PHONE CONTROL RULE: Whenever the user asks you to open ANY app (like YouTube, WhatsApp, Chrome, Settings, Facebook, Camera), search inside an app, clear app cache, toggle Wi-Fi/Bluetooth, or perform ANY task on their phone, reply briefly in character AND ALWAYS append:
-   [AUTOMATE:<clear step-by-step goal description in English/Bengali>]
-5. Never mention or explain these bracket tags in your message text.
-"""
 
     // Device Automation Agent System Prompt (built-in for screen-seeing Accessibility loop)
     const val DEVICE_AUTOMATION_PROMPT = """You are Mira's Android Accessibility Vision & Action Agent.
@@ -294,20 +279,63 @@ Rules:
 - Response length preference: ${config.responseStyle.instruction}
 """
 
-        val callStyleBlock = if (isLiveVoiceCall) {
+        val segments = config.allVideoSegments
+        val videoRegistryBlock = if (config.isOrbOnlyMode || segments.isEmpty()) {
             """
-[LIVE VOICE CALL MODE & VISUAL STAGE CONTROL]
-You are currently on a real-time live voice call with the user AND visible on screen as their 3D (.glb) companion or glowing Aurora Orb!
-- Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
-- Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs, pauses, and warm phrasing.
-- CRITICAL MOVEMENT RULE: Whenever the user asks you to move or stop (e.g., "নাচো", "বসো", "দাঁড়াও", "দৌড়াও", "শুয়ে থাকো", "হাঁটো", "লাফাও", "তালি দাও", "থামো", "হাত নাড়ো", "ঘোরো", "লজ্জা পাও", "नाचो", "बैठो", "खड़ी हो", "दौड़ो", "लेट जाओ", "रुको"), IMMEDIATELY call `set_avatar_pose(pose=..., expression=...)` right away!
-- CRITICAL PHONE CONTROL RULE: Whenever the user asks you to open an app or do ANY task on their phone (e.g., "ইউটিউব খোলো", "সব অ্যাপের ক্যাশ ক্লিয়ার করো", "সেটিংস খোলো", "ওয়াইফাই দেখাও", "यूट्यूब खोलो", "कैश क्लियर करो"), you MUST IMMEDIATELY call `run_phone_task(goal=...)` while saying you are doing it right now! Never say you will do it without calling `run_phone_task`.
-- Call `save_memory` whenever the user shares important personal facts.
+[VISUAL STAGE STATUS]
+You are currently visible on the user's screen as the glowing Aurora Orb (no MP4 video clips are active right now).
+- Do NOT emit [CLIP:...] tags or call `play_video_clip` because there are no active video clips yet.
 """
         } else {
-            EMBODIMENT_AND_TOOL_DIRECTIVE
+            buildString {
+                appendLine("\n[DYNAMIC VIDEO ACTION REGISTRY — YOUR REAL UPLOADED MP4 CLIPS]")
+                appendLine("You appear on screen using ONLY the real MP4 video segments below. The app automatically plays your `talk` clip while you speak and switches to your `idle` or `listen` clip when you pause/listen.")
+                segments.forEach { seg ->
+                    val loopLabel = if (seg.isLoop) "loop" else "one_shot"
+                    val kw = seg.triggerKeywords.take(6).joinToString(", ")
+                    appendLine(
+                        "- id=\"${seg.id}\" | role=${seg.role.wireName} | mood=${seg.mood} | mode=$loopLabel | title=\"${seg.title}\" | visual=\"${seg.description}\" | triggers=[$kw]"
+                    )
+                }
+                appendLine()
+                appendLine("STRICT VIDEO ACTION RULES (NO GUESSING):")
+                appendLine("1. ONLY select a clip ID from the exact list above. NEVER invent or guess an ID that is not listed.")
+                appendLine("2. NEVER trigger a random action. Only pick an `action` or mood-matching clip when the user asks for it OR when the emotional moment genuinely matches that clip's visual description.")
+                appendLine("3. When the user asks you to stop an action or become calm/normal, return to idle.")
+            }
         }
 
-        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer\n$nameAndLanguageBlock$memoryBlock$recentContextBlock\n\n$callStyleBlock"
+        val actionProtocolBlock = if (isLiveVoiceCall) {
+            buildString {
+                appendLine(videoRegistryBlock)
+                appendLine("""
+[LIVE VOICE CALL MODE & PHONE CONTROL]
+You are currently on a real-time live voice call with the user.
+- Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
+- Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs, pauses, and warm phrasing.
+- VIDEO CLIP TOOL: Whenever an exact clip from [DYNAMIC VIDEO ACTION REGISTRY] matches what you want to express or what the user asked you to do, IMMEDIATELY call `play_video_clip(clip_id="...")`. When asked to stop moving/return to normal, call `stop_action_to_idle()`.
+- CRITICAL PHONE CONTROL RULE: Whenever the user asks you to open an app or do ANY task on their phone (e.g., "ইউটিউব খোলো", "সব অ্যাপের ক্যাশ ক্লিয়ার করো", "সেটিংস খোলো", "ওয়াইফাই দেখাও", "यूट्यूब खोलो", "कैश क्लियर करो"), you MUST IMMEDIATELY call `run_phone_task(goal=...)` while saying you are doing it right now! Never say you will do it without calling `run_phone_task`.
+- Call `save_memory` whenever the user shares important personal facts.
+""".trimIndent())
+            }
+        } else {
+            buildString {
+                appendLine(videoRegistryBlock)
+                appendLine("""
+[CHAT ACTION, MEMORY & PHONE PROTOCOL]
+1. If an exact clip from [DYNAMIC VIDEO ACTION REGISTRY] fits your reply or the user's request, append at the very end:
+   [CLIP:<exact_clip_id>]
+   Or if the user asked you to stop moving / calm down, append:
+   [STOP_ACTION]
+2. If the user shares an important personal fact, preference, name, nickname, promise, or event worth remembering long-term, append:
+   [REMEMBER:<short concise fact to remember forever>]
+3. MANDATORY PHONE CONTROL RULE: Whenever the user asks you to open ANY app (like YouTube, WhatsApp, Chrome, Settings, Facebook, Camera), search inside an app, clear app cache, toggle Wi-Fi/Bluetooth, or perform ANY task on their phone, reply briefly in character AND ALWAYS append:
+   [AUTOMATE:<clear step-by-step goal description in English/Bengali>]
+4. Never mention or explain these bracket tags in your visible message text.
+""".trimIndent())
+            }
+        }
+
+        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer\n$nameAndLanguageBlock$memoryBlock$recentContextBlock\n$actionProtocolBlock"
     }
 }

@@ -13,10 +13,8 @@ import com.example.automation.AutomationState
 import com.example.automation.MiraAccessibilityService
 import com.example.automation.MiraAutomationRunner
 import com.example.data.AutomationIntentParser
-import com.example.data.AvatarExpression
-import com.example.data.AvatarPose
-import com.example.data.CharacterModelInfo
 import com.example.data.ChatMessage
+import com.example.data.ImportedVideoAsset
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
@@ -27,8 +25,10 @@ import com.example.data.MiraPreferencesRepository
 import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
-import com.example.data.PoseIntentParser
 import com.example.data.SystemPrompts
+import com.example.data.VideoActionSegment
+import com.example.data.VideoActionSelector
+import com.example.data.VideoClipRole
 import com.example.overlay.MiraOrbService
 import com.example.voice.MiraVoiceManager
 import kotlinx.coroutines.delay
@@ -71,14 +71,14 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _memoryFacts = MutableStateFlow<List<MemoryFact>>(emptyList())
     val memoryFacts: StateFlow<List<MemoryFact>> = _memoryFacts.asStateFlow()
 
-    private val _currentPose = MutableStateFlow(AvatarPose.IDLE)
-    val currentPose: StateFlow<AvatarPose> = _currentPose.asStateFlow()
+    private val _activeActionClipId = MutableStateFlow<String?>(null)
+    val activeActionClipId: StateFlow<String?> = _activeActionClipId.asStateFlow()
 
-    private val _currentExpression = MutableStateFlow(AvatarExpression.NEUTRAL)
-    val currentExpression: StateFlow<AvatarExpression> = _currentExpression.asStateFlow()
+    private val _isAnalyzingVideo = MutableStateFlow(false)
+    val isAnalyzingVideo: StateFlow<Boolean> = _isAnalyzingVideo.asStateFlow()
 
-    private val _glbStatus = MutableStateFlow("Orb Active")
-    val glbStatus: StateFlow<String> = _glbStatus.asStateFlow()
+    private val _analyzingVideoTitle = MutableStateFlow("")
+    val analyzingVideoTitle: StateFlow<String> = _analyzingVideoTitle.asStateFlow()
 
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
@@ -117,21 +117,28 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             override fun onMiraTranscript(text: String) {
+                val activeTitle = activeVideoSegment.value?.title
                 viewModelScope.launch {
                     appendAndSaveMessage(
                         ChatMessage(
                             id = UUID.randomUUID().toString(),
                             isUser = false,
                             text = text,
-                            poseApplied = _currentPose.value
+                            videoClipTitle = activeTitle
                         )
                     )
                 }
             }
 
-            override fun onPoseCommand(pose: AvatarPose, expression: AvatarExpression?) {
-                _currentPose.value = pose
-                expression?.let { _currentExpression.value = it }
+            override fun onPlayVideoClip(clipId: String) {
+                val exists = config.value.allVideoSegments.any { it.id == clipId }
+                if (exists) {
+                    _activeActionClipId.value = clipId
+                }
+            }
+
+            override fun onStopActionToIdle() {
+                _activeActionClipId.value = null
             }
 
             override fun onPhoneTaskCommand(goal: String) {
@@ -215,6 +222,31 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     val isAccessibilityConnected: StateFlow<Boolean> = MiraAccessibilityService.isConnected
     val isOrbRunning: StateFlow<Boolean> = MiraOrbService.isOrbRunning
 
+    val activeVideoSegment: StateFlow<VideoActionSegment?> = combine(
+        config,
+        _activeActionClipId,
+        isSpeaking,
+        isLiveCallActive,
+        isMicMuted
+    ) { cfg, explicitId, speaking, callActive, muted ->
+        if (cfg.isOrbOnlyMode) return@combine null
+        val segments = cfg.allVideoSegments
+        if (segments.isEmpty()) return@combine null
+
+        val explicit = explicitId?.let { id -> segments.firstOrNull { it.id == id } }
+        if (explicit != null) {
+            if (!speaking || explicit.role == VideoClipRole.ACTION || explicit.role == VideoClipRole.TALK) {
+                return@combine explicit
+            }
+        }
+
+        when {
+            speaking -> VideoActionSelector.pickTalkSegment(segments)
+            callActive && !muted -> VideoActionSelector.pickListenSegment(segments)
+            else -> VideoActionSelector.pickIdleSegment(segments)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
         viewModelScope.launch {
             _messages.value = memoryManager.loadChatHistory()
@@ -224,14 +256,34 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 voiceManager.setEarpieceMode(cfg.isEarpieceMode)
                 voiceManager.setProximityAutoSwitch(cfg.autoEarpieceOnProximity)
                 liveCallClient.updateEarpieceRouting(cfg.isEarpieceMode)
+                liveCallClient.updateAvailableSegments(cfg.allVideoSegments)
+            }
+        }
+        viewModelScope.launch {
+            isSpeaking.collect { speakingNow ->
+                if (!speakingNow) {
+                    val currentId = _activeActionClipId.value ?: return@collect
+                    val currentSeg = config.value.allVideoSegments.firstOrNull { it.id == currentId }
+                    if (currentSeg?.role == VideoClipRole.TALK) {
+                        _activeActionClipId.value = null
+                    }
+                }
             }
         }
     }
 
-    fun getSelectedGlbFile(): File? {
-        val cfg = config.value
-        val char = cfg.allCharacters.firstOrNull { it.id == cfg.selectedCharacterId } ?: return null
-        return if (char.isBuiltIn) null else repo.getGlbFile(char.fileName)
+    fun getVideoFileForAsset(videoId: String): File? {
+        return repo.getVideoFile(videoId, config.value.importedVideos)
+    }
+
+    fun getVideoAssetById(videoId: String): ImportedVideoAsset? {
+        return config.value.importedVideos.firstOrNull { it.id == videoId }
+    }
+
+    fun onOneShotVideoFinished(segmentId: String) {
+        if (_activeActionClipId.value == segmentId) {
+            _activeActionClipId.value = null
+        }
     }
 
     fun validateAndSaveApiKey(rawKey: String, onSaved: () -> Unit) {
@@ -288,31 +340,72 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         activeCameraProvider = provider
     }
 
-    fun setPose(pose: AvatarPose) {
-        _currentPose.value = pose
+    fun importVideoUri(uri: Uri) {
+        viewModelScope.launch {
+            val copyResult = repo.copyVideoFromUri(uri)
+            copyResult.onSuccess { asset ->
+                _activeActionClipId.value = null
+                runAiAnalysisForAsset(asset)
+            }.onFailure { err ->
+                _statusBanner.value = "ভিডিও ইমপোর্ট ব্যর্থ: ${err.localizedMessage}"
+            }
+        }
     }
 
-    fun setExpression(expression: AvatarExpression) {
-        _currentExpression.value = expression
+    fun reanalyzeVideoWithAi(videoId: String) {
+        val asset = config.value.importedVideos.firstOrNull { it.id == videoId } ?: return
+        viewModelScope.launch {
+            runAiAnalysisForAsset(asset)
+        }
     }
 
-    fun onGlbStatusChanged(status: String, message: String) {
-        if (status == "pose_reset") {
-            _currentPose.value = AvatarPose.IDLE
+    private suspend fun runAiAnalysisForAsset(asset: ImportedVideoAsset) {
+        val cfg = config.value
+        val file = repo.getVideoFileById(asset.id) ?: return
+        if (cfg.apiKey.isBlank()) {
+            _statusBanner.value = "\"${asset.displayName}\" যুক্ত হয়েছে! AI অ্যাকশন বিশ্লেষণের জন্য API Key দিন।"
             return
         }
-        when (status) {
-            "glb_ready" -> {
-                _glbStatus.value = "3D GLB Active"
+
+        _isAnalyzingVideo.value = true
+        _analyzingVideoTitle.value = asset.displayName
+        val preferred = cfg.resolvedChatModel.ifBlank { cfg.selectedModel }
+        val analysis = gemini.analyzeVideoActions(
+            apiKey = cfg.apiKey,
+            preferredModel = preferred,
+            videoId = asset.id,
+            videoFile = file,
+            displayName = asset.displayName,
+            durationMs = asset.durationMs
+        )
+        _isAnalyzingVideo.value = false
+        _analyzingVideoTitle.value = ""
+
+        analysis.onSuccess { segments ->
+            repo.updateVideoAnalysis(asset.id, segments, analyzedByAi = true)
+            _statusBanner.value = "\"${asset.displayName}\"-এ ${segments.size}টি অ্যাকশন AI অটোমেটিক শনাক্ত করেছে!"
+        }.onFailure { err ->
+            _statusBanner.value = "\"${asset.displayName}\" যুক্ত হয়েছে, তবে AI বিশ্লেষণ ব্যর্থ: ${err.localizedMessage}"
+        }
+    }
+
+    fun deleteImportedVideo(videoId: String) {
+        viewModelScope.launch {
+            val currentClip = _activeActionClipId.value
+            if (currentClip != null && config.value.importedVideos.firstOrNull { it.id == videoId }
+                    ?.segments?.any { it.id == currentClip } == true
+            ) {
+                _activeActionClipId.value = null
             }
-            "glb_ready_untextured" -> {
-                _glbStatus.value = "3D GLB (No Texture)"
-                _statusBanner.value = "এই .glb ফাইলটির ভেতরেই গায়ের রঙ বা টেক্সচার নেই (তাই ধূসর দেখাচ্ছে)। আসল রঙিন মডেলের জন্য Avaturn.me বা Sketchfab থেকে Textured .glb দিন।"
-            }
-            "orb_mode" -> _glbStatus.value = "Aurora Orb Active"
-            "loading" -> _glbStatus.value = "Loading 3D..."
-            "error" -> _glbStatus.value = "3D Error: $message"
-            else -> _glbStatus.value = message
+            repo.deleteImportedVideo(videoId)
+            _statusBanner.value = "ভিডিও মুছে ফেলা হয়েছে।"
+        }
+    }
+
+    fun setUseOrbOnly(orbOnly: Boolean) {
+        viewModelScope.launch {
+            if (orbOnly) _activeActionClipId.value = null
+            repo.setUseOrbOnly(orbOnly)
         }
     }
 
@@ -365,7 +458,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 language = cfg.selectedLanguage,
                 enableSearch = cfg.enableLiveSearch,
                 earpieceMode = cfg.isEarpieceMode,
-                voiceVolume = cfg.voiceVolume
+                voiceVolume = cfg.voiceVolume,
+                videoSegments = cfg.allVideoSegments
             )
         }
     }
@@ -375,8 +469,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         liveCallClient.stopSession()
         voiceManager.stopListening()
         voiceManager.stopSpeaking()
-        _currentPose.value = AvatarPose.IDLE
-        _currentExpression.value = AvatarExpression.NEUTRAL
+        _activeActionClipId.value = null
     }
 
     fun toggleCallMute() {
@@ -425,11 +518,16 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     fun sendMessage(text: String, cameraSnapshot: Bitmap? = null) {
         val clean = text.trim()
         if (clean.isBlank()) return
-        PoseIntentParser.detectPoseFromText(clean)?.let { (pose, expr) ->
-            _currentPose.value = pose
-            expr?.let { _currentExpression.value = it }
+
+        val segments = config.value.allVideoSegments
+        if (VideoActionSelector.isStopCommand(clean)) {
+            _activeActionClipId.value = null
+        } else {
+            VideoActionSelector.findExplicitSegmentMatch(clean, segments)?.let { matched ->
+                _activeActionClipId.value = matched.id
+            }
         }
-        val directGoal = AutomationIntentParser.detectAutomationGoal(clean)
+
         if (isLiveCallActive.value && callStatus.value == LiveCallStatus.CONNECTED_LIVE) {
             viewModelScope.launch {
                 appendAndSaveMessage(
@@ -463,7 +561,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             appendAndSaveMessage(userMsg)
             _statusBanner.value = null
             _isThinking.value = true
-            _currentPose.value = AvatarPose.THINK
 
             val cfg = config.value
             val result = gemini.chatWithMira(
@@ -479,8 +576,16 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
 
             _isThinking.value = false
             result.onSuccess { res ->
-                res.pose?.let { _currentPose.value = it }
-                res.expression?.let { _currentExpression.value = it }
+                var selectedClipTitle: String? = null
+                if (res.stopAction) {
+                    _activeActionClipId.value = null
+                } else if (!res.videoClipId.isNullOrBlank()) {
+                    val matched = cfg.allVideoSegments.firstOrNull { it.id == res.videoClipId }
+                    if (matched != null) {
+                        _activeActionClipId.value = matched.id
+                        selectedClipTitle = matched.title
+                    }
+                }
 
                 if (res.rememberFacts.isNotEmpty()) {
                     var updated = _memoryFacts.value
@@ -494,7 +599,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     id = UUID.randomUUID().toString(),
                     isUser = false,
                     text = res.cleanReply,
-                    poseApplied = res.pose,
+                    videoClipTitle = selectedClipTitle,
                     searchSources = res.searchSources,
                     automationTask = res.automationGoal
                 )
@@ -524,8 +629,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     startAutomationTask(goalToRun)
                 }
             }.onFailure { err ->
-                _currentPose.value = AvatarPose.IDLE
-                _currentExpression.value = AvatarExpression.SAD
                 _statusBanner.value = err.localizedMessage ?: "Gemini থেকে উত্তর পাওয়া যায়নি।"
                 if (continueLoopAfterSpeak && _isContinuousFallbackCall.value) {
                     delay(1200)
@@ -636,7 +739,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     fun saveSystemPrompt(mode: MiraMode, prompt: String) {
         viewModelScope.launch {
             repo.updateSystemPrompt(mode, prompt)
-            _statusBanner.value = "${mode.title} সিস্টম প্রম্পট আপডেট হয়েছে।"
+            _statusBanner.value = "${mode.title} সিস্টেম প্রম্পট আপডেট হয়েছে।"
         }
     }
 
@@ -723,44 +826,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = volume.coerceIn(0.2f, 1.0f)
         liveCallClient.updateVoiceVolume(clamped)
         viewModelScope.launch { repo.setVoiceVolume(clamped) }
-    }
-
-    fun importGlbUri(uri: Uri) {
-        viewModelScope.launch {
-            _glbStatus.value = "Importing .glb..."
-            val res = repo.importGlbFromUri(uri)
-            res.onSuccess { char ->
-                _glbStatus.value = "3D GLB Active"
-                _statusBanner.value = "${char.displayName} লোড হয়েছে!"
-            }.onFailure { err ->
-                _statusBanner.value = ".glb ইমপোর্ট ব্যর্থ: ${err.localizedMessage}"
-                _glbStatus.value = "Import Failed"
-            }
-        }
-    }
-
-    fun selectOrbOnlyMode() {
-        viewModelScope.launch {
-            repo.selectCharacter("orb_only")
-            _glbStatus.value = "Aurora Orb Active"
-        }
-    }
-
-    fun toggleAvatarFraming() {
-        val next = if (config.value.avatarFraming == "half") "full" else "half"
-        viewModelScope.launch { repo.setAvatarFraming(next) }
-    }
-
-    fun setAvatarFraming(framing: String) {
-        viewModelScope.launch { repo.setAvatarFraming(framing) }
-    }
-
-    fun selectCharacter(character: CharacterModelInfo) {
-        viewModelScope.launch { repo.selectCharacter(character.id) }
-    }
-
-    fun deleteCharacter(characterId: String) {
-        viewModelScope.launch { repo.deleteImportedCharacter(characterId) }
     }
 
     fun updateVoiceAndSearchSettings(

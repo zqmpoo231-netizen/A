@@ -32,7 +32,6 @@ class MiraMemoryManager(private val context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    val poseName = o.optString("poseApplied", "")
                     val sourcesArr = o.optJSONArray("searchSources") ?: JSONArray()
                     val sources = buildList {
                         for (j in 0 until sourcesArr.length()) {
@@ -44,7 +43,7 @@ class MiraMemoryManager(private val context: Context) {
                             id = o.optString("id", UUID.randomUUID().toString()),
                             isUser = o.optBoolean("isUser", true),
                             text = o.optString("text", ""),
-                            poseApplied = AvatarPose.entries.firstOrNull { it.name == poseName },
+                            videoClipTitle = o.optString("videoClipTitle", "").takeIf { it.isNotBlank() },
                             searchSources = sources,
                             automationTask = o.optString("automationTask", "").takeIf { it.isNotBlank() },
                             timestamp = o.optLong("timestamp", System.currentTimeMillis())
@@ -65,7 +64,7 @@ class MiraMemoryManager(private val context: Context) {
                         put("id", msg.id)
                         put("isUser", msg.isUser)
                         put("text", msg.text)
-                        put("poseApplied", msg.poseApplied?.name ?: "")
+                        put("videoClipTitle", msg.videoClipTitle ?: "")
                         put("searchSources", JSONArray(msg.searchSources))
                         put("automationTask", msg.automationTask ?: "")
                         put("timestamp", msg.timestamp)

@@ -15,10 +15,9 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
 import com.example.data.AutomationIntentParser
-import com.example.data.AvatarExpression
-import com.example.data.AvatarPose
 import com.example.data.MiraLanguage
-import com.example.data.PoseIntentParser
+import com.example.data.VideoActionSegment
+import com.example.data.VideoActionSelector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,7 +54,8 @@ enum class LiveCallStatus {
 interface LiveCallCallbacks {
     fun onUserTranscript(text: String)
     fun onMiraTranscript(text: String)
-    fun onPoseCommand(pose: AvatarPose, expression: AvatarExpression?)
+    fun onPlayVideoClip(clipId: String)
+    fun onStopActionToIdle()
     fun onPhoneTaskCommand(goal: String)
     fun onSaveMemoryCommand(fact: String)
     fun onFallbackRequired(reason: String)
@@ -103,6 +103,9 @@ class GeminiLiveCallClient(
     @Volatile
     private var activeVolume = 0.9f
 
+    @Volatile
+    private var availableSegments: List<VideoActionSegment> = emptyList()
+
     private val userTranscriptBuffer = StringBuilder()
     private val miraTranscriptBuffer = StringBuilder()
 
@@ -135,6 +138,10 @@ class GeminiLiveCallClient(
     private var useLegacyMediaChunks = false
     private var reconnectCount = 0
 
+    fun updateAvailableSegments(segments: List<VideoActionSegment>) {
+        availableSegments = segments
+    }
+
     fun startLiveSession(
         apiKey: String,
         preferredLiveModels: List<String>,
@@ -143,7 +150,8 @@ class GeminiLiveCallClient(
         language: MiraLanguage,
         enableSearch: Boolean,
         earpieceMode: Boolean,
-        voiceVolume: Float
+        voiceVolume: Float,
+        videoSegments: List<VideoActionSegment>
     ) {
         stopSession()
         isEndedByUser = false
@@ -154,6 +162,7 @@ class GeminiLiveCallClient(
         activeEnableSearch = enableSearch
         currentEarpieceMode = earpieceMode
         activeVolume = voiceVolume.coerceIn(0.2f, 1.0f)
+        availableSegments = videoSegments
         useMinimalSetup = false
         useLegacyMediaChunks = false
         reconnectCount = 0
@@ -301,21 +310,25 @@ class GeminiLiveCallClient(
     private fun buildToolsJson(): JSONArray {
         val declarations = JSONArray().apply {
             put(JSONObject().apply {
-                put("name", "set_avatar_pose")
-                put("description", "Move the avatar pose and facial expression during the call.")
+                put("name", "play_video_clip")
+                put("description", "Play a specific MP4 action segment by exact clip_id listed in [DYNAMIC VIDEO ACTION REGISTRY]. Never guess IDs.")
                 put("parameters", JSONObject().apply {
                     put("type", "OBJECT")
                     put("properties", JSONObject().apply {
-                        put("pose", JSONObject().apply {
+                        put("clip_id", JSONObject().apply {
                             put("type", "STRING")
-                            put("description", "One of: idle, stand, sit, walk, run, lie, dance, wave, spin, jump, clap, shy, think")
-                        })
-                        put("expression", JSONObject().apply {
-                            put("type", "STRING")
-                            put("description", "One of: neutral, happy, relaxed, surprised, angry, sad")
+                            put("description", "Exact clip_id from the DYNAMIC VIDEO ACTION REGISTRY")
                         })
                     })
-                    put("required", JSONArray().put("pose"))
+                    put("required", JSONArray().put("clip_id"))
+                })
+            })
+            put(JSONObject().apply {
+                put("name", "stop_action_to_idle")
+                put("description", "Stop the current special action clip and return cleanly to idle/listening posture.")
+                put("parameters", JSONObject().apply {
+                    put("type", "OBJECT")
+                    put("properties", JSONObject())
                 })
             })
             put(JSONObject().apply {
@@ -389,8 +402,13 @@ class GeminiLiveCallClient(
             val inText = inputTrans?.optString("text").orEmpty()
             if (inText.isNotBlank()) {
                 userTranscriptBuffer.append(inText)
-                PoseIntentParser.detectPoseFromText(userTranscriptBuffer.toString())?.let { (p, e) ->
-                    callbacks.onPoseCommand(p, e)
+                val currentUserText = userTranscriptBuffer.toString()
+                if (VideoActionSelector.isStopCommand(currentUserText)) {
+                    callbacks.onStopActionToIdle()
+                } else {
+                    VideoActionSelector.findExplicitSegmentMatch(currentUserText, availableSegments)?.let { seg ->
+                        callbacks.onPlayVideoClip(seg.id)
+                    }
                 }
             }
 
@@ -399,10 +417,13 @@ class GeminiLiveCallClient(
             if (outText.isNotBlank()) {
                 miraTranscriptBuffer.append(outText)
                 val fullOut = miraTranscriptBuffer.toString()
-                extractTagPose(fullOut)?.let { (p, e) ->
-                    callbacks.onPoseCommand(p, e)
+                extractTagClip(fullOut)?.let { clipId ->
+                    callbacks.onPlayVideoClip(clipId)
                 }
-                _liveCaption.value = fullOut.replace(Regex("\\[[A-Z_]+:[^\\]]+]", RegexOption.IGNORE_CASE), "").trim()
+                if (Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE).containsMatchIn(fullOut)) {
+                    callbacks.onStopActionToIdle()
+                }
+                _liveCaption.value = stripTags(fullOut)
             }
 
             val modelTurn = serverContent.optJSONObject("modelTurn")
@@ -423,7 +444,7 @@ class GeminiLiveCallClient(
                     }
                     val textPart = part.optString("text", "")
                     if (textPart.isNotBlank() && miraTranscriptBuffer.isEmpty()) {
-                        _liveCaption.value = textPart
+                        _liveCaption.value = stripTags(textPart)
                     }
                 }
             }
@@ -478,8 +499,12 @@ class GeminiLiveCallClient(
 
     fun sendTextDuringCall(text: String) {
         val clean = text.trim()
-        PoseIntentParser.detectPoseFromText(clean)?.let { (p, e) ->
-            callbacks.onPoseCommand(p, e)
+        if (VideoActionSelector.isStopCommand(clean)) {
+            callbacks.onStopActionToIdle()
+        } else {
+            VideoActionSelector.findExplicitSegmentMatch(clean, availableSegments)?.let { seg ->
+                callbacks.onPlayVideoClip(seg.id)
+            }
         }
         AutomationIntentParser.detectAutomationGoal(clean)?.let { goal ->
             callbacks.onPhoneTaskCommand(goal)
@@ -504,21 +529,21 @@ class GeminiLiveCallClient(
         ws.send(msg.toString())
     }
 
-    private fun extractTagPose(text: String): Pair<AvatarPose, AvatarExpression?>? {
-        val poseMatch = Regex("\\[POSE:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
-            .find(text)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
-        val exprMatch = Regex("\\[EXPR:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
-            .find(text)?.groupValues?.getOrNull(1)?.lowercase()
-        val pose = AvatarPose.entries.firstOrNull { it.jsName == poseMatch } ?: return null
-        val expr = AvatarExpression.entries.firstOrNull {
-            it.name.lowercase() == exprMatch || it.jsName == exprMatch
-        }
-        return pose to expr
+    private fun extractTagClip(text: String): String? {
+        return Regex("\\[CLIP:([^\\]]+)]", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun extractTagAutomate(text: String): String? {
         return Regex("\\[AUTOMATE:([^\\]]+)]", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun stripTags(text: String): String {
+        return text
+            .replace(Regex("\\[[A-Z_]+:[^\\]]+]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE), "")
+            .trim()
     }
 
     private fun handleToolCalls(ws: WebSocket, toolCall: JSONObject) {
@@ -532,15 +557,19 @@ class GeminiLiveCallClient(
             val args = call.optJSONObject("args") ?: JSONObject()
 
             val resultMsg = when (name) {
-                "set_avatar_pose" -> {
-                    val poseName = args.optString("pose", "idle").lowercase()
-                    val exprName = args.optString("expression", "neutral").lowercase()
-                    val pose = AvatarPose.entries.firstOrNull { it.jsName == poseName } ?: AvatarPose.IDLE
-                    val expr = AvatarExpression.entries.firstOrNull {
-                        it.name.lowercase() == exprName || it.jsName == exprName
+                "play_video_clip" -> {
+                    val clipId = args.optString("clip_id", "").trim()
+                    if (clipId.isNotBlank() && availableSegments.any { it.id == clipId }) {
+                        callbacks.onPlayVideoClip(clipId)
+                        "Playing video clip $clipId"
+                    } else {
+                        "Clip ID not found in registry; ignoring to avoid guessing."
                     }
-                    callbacks.onPoseCommand(pose, expr)
-                    "Pose set to ${pose.jsName}"
+                }
+
+                "stop_action_to_idle" -> {
+                    callbacks.onStopActionToIdle()
+                    "Returned to idle posture"
                 }
 
                 "run_phone_task" -> {
@@ -576,8 +605,12 @@ class GeminiLiveCallClient(
         val text = userTranscriptBuffer.toString().trim()
         if (text.isNotBlank()) {
             userTranscriptBuffer.clear()
-            PoseIntentParser.detectPoseFromText(text)?.let { (p, e) ->
-                callbacks.onPoseCommand(p, e)
+            if (VideoActionSelector.isStopCommand(text)) {
+                callbacks.onStopActionToIdle()
+            } else {
+                VideoActionSelector.findExplicitSegmentMatch(text, availableSegments)?.let { seg ->
+                    callbacks.onPlayVideoClip(seg.id)
+                }
             }
             AutomationIntentParser.detectAutomationGoal(text)?.let { goal ->
                 callbacks.onPhoneTaskCommand(goal)
@@ -590,10 +623,16 @@ class GeminiLiveCallClient(
         val raw = miraTranscriptBuffer.toString().trim()
         if (raw.isNotBlank()) {
             miraTranscriptBuffer.clear()
+            extractTagClip(raw)?.let { clipId ->
+                callbacks.onPlayVideoClip(clipId)
+            }
+            if (Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE).containsMatchIn(raw)) {
+                callbacks.onStopActionToIdle()
+            }
             extractTagAutomate(raw)?.let { goal ->
                 callbacks.onPhoneTaskCommand(goal)
             }
-            val clean = raw.replace(Regex("\\[[A-Z_]+:[^\\]]+]", RegexOption.IGNORE_CASE), "").trim()
+            val clean = stripTags(raw)
             if (clean.isNotBlank()) {
                 callbacks.onMiraTranscript(clean)
             }
@@ -612,7 +651,6 @@ class GeminiLiveCallClient(
             )
             val bufferSize = maxOf(minBuf * 2, 6400)
 
-            // Always bind VOICE_COMMUNICATION mic to MODE_IN_COMMUNICATION so Android DSP AEC works!
             val preferredSources = listOf(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -654,7 +692,7 @@ class GeminiLiveCallClient(
             }
 
             recorder.startRecording()
-            val chunk = ByteArray(3200) // 100ms @ 16kHz 16-bit mono
+            val chunk = ByteArray(3200)
             val silenceChunk = ByteArray(3200)
 
             while (isActive && !isEndedByUser && setupCompleted) {
@@ -666,7 +704,6 @@ class GeminiLiveCallClient(
                     }
 
                     val level = computePcmRms(chunk, read)
-                    // Smart loudspeaker echo guard: prevent Mira's loudspeaker audio from causing false barge-in choppiness
                     val suppressEcho = _isAiSpeaking.value && !currentEarpieceMode && level < 0.28f
                     val payloadBytes = if (suppressEcho) silenceChunk else chunk
                     _userMicLevel.value = if (suppressEcho) 0f else level
@@ -698,7 +735,6 @@ class GeminiLiveCallClient(
 
     private fun applyCallAudioRouting(earpiece: Boolean) {
         runCatching {
-            // Keep MODE_IN_COMMUNICATION for both speaker & earpiece so Android hardware AEC stays active!
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val targetType = if (earpiece) {
@@ -729,7 +765,6 @@ class GeminiLiveCallClient(
             AudioFormat.ENCODING_PCM_16BIT
         )
 
-        // USAGE_VOICE_COMMUNICATION links with VOICE_COMMUNICATION mic AEC to prevent choppy self-interruption
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -777,7 +812,6 @@ class GeminiLiveCallClient(
 
                 if (isPrebuffering) {
                     jitterBuffer.write(pcm)
-                    // Buffer ~100ms (4800 bytes @ 24kHz 16-bit) before writing to eliminate stutter
                     if (jitterBuffer.size() >= 4800) {
                         val buffered = jitterBuffer.toByteArray()
                         jitterBuffer.reset()
