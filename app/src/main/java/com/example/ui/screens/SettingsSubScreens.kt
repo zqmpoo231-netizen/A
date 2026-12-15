@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -80,6 +82,7 @@ import com.example.data.MiraOrbStyle
 import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
+import com.example.data.MiraVoiceFilter
 import com.example.overlay.MiraOrbService
 import com.example.ui.theme.ElevatedGlass
 import com.example.ui.theme.LiaGlowViolet
@@ -230,11 +233,16 @@ fun ConnectionsSubScreen(
 fun VoiceAndLanguageSubScreen(
     config: MiraConfig,
     previewingVoice: MiraSweetVoice?,
+    previewingFilter: MiraVoiceFilter?,
+    isLoadingVoicePreview: Boolean,
+    voicePreviewError: String?,
     onSetAssistantName: (String) -> Unit,
     onSelectLanguage: (MiraLanguage) -> Unit,
     onSelectResponseStyle: (MiraResponseStyle) -> Unit,
     onSelectSweetVoice: (MiraSweetVoice) -> Unit,
     onPreviewSweetVoice: (MiraSweetVoice) -> Unit,
+    onSelectVoiceFilter: (MiraVoiceFilter) -> Unit,
+    onPreviewVoiceFilter: (MiraVoiceFilter) -> Unit,
     onUpdateVoiceAndSearch: (
         enableLiveSearch: Boolean,
         enableAutoSpeak: Boolean,
@@ -381,9 +389,25 @@ fun VoiceAndLanguageSubScreen(
 
         // Sweet & Cute Female Voices ONLY with Preview Play Button
         SubSectionCard(title = "Sweet & Cute Voices (Tap ▶ to listen)") {
+            if (!voicePreviewError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = RoseQuartz.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, RoseQuartz.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = voicePreviewError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RoseQuartz,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
             MiraSweetVoice.entries.forEach { voice ->
                 val selected = config.sweetVoice == voice
                 val isPreviewing = previewingVoice == voice
+                val isPreparing = isPreviewing && isLoadingVoicePreview
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (selected) RoseQuartz.copy(alpha = 0.16f) else ElevatedGlass,
@@ -414,18 +438,98 @@ fun VoiceAndLanguageSubScreen(
                         Surface(
                             shape = CircleShape,
                             color = if (isPreviewing) RoseQuartz else LiaViolet.copy(alpha = 0.3f),
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             IconButton(
                                 onClick = { onPreviewSweetVoice(voice) },
-                                modifier = Modifier.testTag("preview_voice_${voice.apiVoiceName.lowercase()}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("preview_voice_${voice.apiVoiceName.lowercase()}")
                             ) {
-                                Icon(
-                                    imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                    contentDescription = "Preview ${voice.apiVoiceName}",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                if (isPreparing) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Preview ${voice.apiVoiceName}",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cute & Sweet Real-Time Voice Filters
+        SubSectionCard(title = "Cute & Sweet Voice Filters (ভয়েস ফিল্টার)") {
+            Text(
+                text = "যেকোনো ফিল্টার বেছে ▶ চাপলে সাথে সাথে কিউট ও মিষ্টি কণ্ঠে প্রিভিউ শোনাবে — লাইভ কল ও চ্যাটে অটোমেটিক কাজ করবে।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            MiraVoiceFilter.entries.forEach { filter ->
+                val selected = config.voiceFilter == filter
+                val isPreviewing = previewingFilter == filter
+                val isPreparing = isPreviewing && isLoadingVoicePreview
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (selected) LuminousCyan.copy(alpha = 0.14f) else ElevatedGlass,
+                    border = BorderStroke(1.dp, if (selected) LuminousCyan else SubtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectVoiceFilter(filter) }
+                        .testTag("voice_filter_${filter.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (selected) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(filter.title, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                filter.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isPreviewing) LuminousCyan else LiaViolet.copy(alpha = 0.3f),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = { onPreviewVoiceFilter(filter) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("preview_filter_${filter.id}")
+                            ) {
+                                if (isPreparing) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Preview filter ${filter.id}",
+                                        tint = if (isPreviewing) ObsidianNight else Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
                     }

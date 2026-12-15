@@ -25,6 +25,7 @@ import com.example.data.MiraPreferencesRepository
 import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
+import com.example.data.MiraVoiceFilter
 import com.example.data.SystemPrompts
 import com.example.data.VideoActionSegment
 import com.example.data.VideoActionSelector
@@ -95,8 +96,19 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _previewingVoice = MutableStateFlow<MiraSweetVoice?>(null)
     val previewingVoice: StateFlow<MiraSweetVoice?> = _previewingVoice.asStateFlow()
 
+    private val _previewingFilter = MutableStateFlow<MiraVoiceFilter?>(null)
+    val previewingFilter: StateFlow<MiraVoiceFilter?> = _previewingFilter.asStateFlow()
+
+    private val _isLoadingVoicePreview = MutableStateFlow(false)
+    val isLoadingVoicePreview: StateFlow<Boolean> = _isLoadingVoicePreview.asStateFlow()
+
+    private val _voicePreviewError = MutableStateFlow<String?>(null)
+    val voicePreviewError: StateFlow<String?> = _voicePreviewError.asStateFlow()
+
+    private val voiceSampleCache = mutableMapOf<String, ByteArray>()
+
     private var lastAutomationTriggerMs = 0L
-    private var lastAutomationGoal = ""
+    private var lastAutomationKey = ""
 
     private val _isContinuousFallbackCall = MutableStateFlow(false)
     private var activeCameraProvider: (() -> Bitmap?)? = null
@@ -253,8 +265,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             _memoryFacts.value = memoryManager.loadMemoryFacts()
             repo.configFlow.collect { cfg ->
                 if (!_isPrefsLoaded.value) _isPrefsLoaded.value = true
+                voiceManager.setVoiceFilter(cfg.voiceFilter)
                 voiceManager.setEarpieceMode(cfg.isEarpieceMode)
                 voiceManager.setProximityAutoSwitch(cfg.autoEarpieceOnProximity)
+                liveCallClient.updateVoiceFilter(cfg.voiceFilter)
                 liveCallClient.updateEarpieceRouting(cfg.isEarpieceMode)
                 liveCallClient.updateAvailableSegments(cfg.allVideoSegments)
             }
@@ -459,6 +473,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 enableSearch = cfg.enableLiveSearch,
                 earpieceMode = cfg.isEarpieceMode,
                 voiceVolume = cfg.voiceVolume,
+                voiceFilter = cfg.voiceFilter,
                 videoSegments = cfg.allVideoSegments
             )
         }
@@ -669,23 +684,33 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private fun directGoalFallback(userText: String): String? =
         AutomationIntentParser.detectAutomationGoal(userText)
 
+    private fun normalizeAutomationDedupKey(raw: String): String {
+        val lower = raw.trim().lowercase()
+        return when {
+            lower.contains("youtube") || lower.contains("ইউটিউব") || lower.contains("यूट्यूब") -> "youtube:${lower.takeLast(12)}"
+            lower.contains("ক্যাশ") || lower.contains("cache") || lower.contains("कैश") -> "cache_clear"
+            else -> lower.replace(Regex("[।.,!?\\s]+"), " ").trim()
+        }
+    }
+
     fun startAutomationTask(goal: String) {
         val cleanGoal = goal.trim()
         if (cleanGoal.isBlank()) return
+        val dedupKey = normalizeAutomationDedupKey(cleanGoal)
         val now = System.currentTimeMillis()
         if (MiraAutomationRunner.state.value.isRunning &&
-            lastAutomationGoal.equals(cleanGoal, ignoreCase = true) &&
-            now - lastAutomationTriggerMs < 4000L
+            lastAutomationKey == dedupKey &&
+            now - lastAutomationTriggerMs < 5000L
         ) {
             return
         }
         if (!MiraAutomationRunner.state.value.isRunning &&
-            lastAutomationGoal.equals(cleanGoal, ignoreCase = true) &&
+            lastAutomationKey == dedupKey &&
             now - lastAutomationTriggerMs < 3500L
         ) {
             return
         }
-        lastAutomationGoal = cleanGoal
+        lastAutomationKey = dedupKey
         lastAutomationTriggerMs = now
 
         val cfg = config.value
@@ -749,35 +774,94 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun previewSweetVoice(voice: MiraSweetVoice) {
-        if (_previewingVoice.value == voice) {
+    fun setVoiceFilter(filter: MiraVoiceFilter) {
+        voiceManager.setVoiceFilter(filter)
+        liveCallClient.updateVoiceFilter(filter)
+        viewModelScope.launch {
+            repo.setVoiceFilter(filter)
+        }
+    }
+
+    fun previewVoiceFilter(filter: MiraVoiceFilter) {
+        if (_previewingFilter.value == filter && voiceManager.isSpeaking.value) {
             voiceManager.stopSpeaking()
-            _previewingVoice.value = null
+            _previewingFilter.value = null
+            _isLoadingVoicePreview.value = false
             return
         }
+        setVoiceFilter(filter)
+        runVoicePreview(
+            voice = config.value.sweetVoice,
+            filter = filter,
+            isFilterPreview = true
+        )
+    }
+
+    fun previewSweetVoice(voice: MiraSweetVoice) {
+        if (_previewingVoice.value == voice && (voiceManager.isSpeaking.value || _isLoadingVoicePreview.value)) {
+            voiceManager.stopSpeaking()
+            _previewingVoice.value = null
+            _isLoadingVoicePreview.value = false
+            return
+        }
+        setSweetVoice(voice)
+        runVoicePreview(
+            voice = voice,
+            filter = config.value.voiceFilter,
+            isFilterPreview = false
+        )
+    }
+
+    private fun runVoicePreview(
+        voice: MiraSweetVoice,
+        filter: MiraVoiceFilter,
+        isFilterPreview: Boolean
+    ) {
         val cfg = config.value
         val name = cfg.assistantName.ifBlank { "Mira" }
         val sampleLine = when (cfg.selectedLanguage) {
-            MiraLanguage.BENGALI -> "হ্যালো! আমি $name। আমার কণ্ঠ কি তোমার ভালো লাগছে?"
-            MiraLanguage.HINDI -> "हेलो! मैं $name हूँ। मेरी आवाज़ तुम्हें कैसी लगी?"
+            MiraLanguage.BENGALI -> "হ্যালো! আমি $name। আমার এই কিউট কণ্ঠ কি তোমার ভালো লাগছে?"
+            MiraLanguage.HINDI -> "हेलो! मैं $name हूँ। मेरी ये प्यारी आवाज़ तुम्हें कैसी लगी?"
         }
         voiceManager.stopSpeaking()
-        _previewingVoice.value = voice
+        _voicePreviewError.value = null
+        _previewingVoice.value = if (isFilterPreview) null else voice
+        _previewingFilter.value = if (isFilterPreview) filter else null
+        _isLoadingVoicePreview.value = true
+
         viewModelScope.launch {
-            val pcm = if (cfg.apiKey.isNotBlank()) {
-                gemini.synthesizeSweetSpeech(
+            val cacheKey = "${voice.apiVoiceName}_${cfg.selectedLanguage.id}_$name"
+            var pcm: ByteArray? = voiceSampleCache[cacheKey]
+            var synthErrorMsg: String? = null
+
+            if (pcm == null && cfg.apiKey.isNotBlank()) {
+                val res = gemini.synthesizeSweetSpeech(
                     apiKey = cfg.apiKey,
                     text = sampleLine,
                     voiceName = voice.apiVoiceName
-                ).getOrNull()
-            } else null
+                )
+                pcm = res.getOrNull()
+                if (pcm != null && pcm.isNotEmpty()) {
+                    voiceSampleCache[cacheKey] = pcm
+                } else {
+                    synthErrorMsg = res.exceptionOrNull()?.localizedMessage
+                }
+            }
+
+            _isLoadingVoicePreview.value = false
 
             if (pcm != null && pcm.isNotEmpty()) {
                 voiceManager.playPcm24k(
                     pcmBytes = pcm,
                     volume = cfg.voiceVolume,
+                    speed = cfg.voiceSpeed,
+                    filter = filter,
                     onDone = {
-                        if (_previewingVoice.value == voice) _previewingVoice.value = null
+                        if (isFilterPreview) {
+                            if (_previewingFilter.value == filter) _previewingFilter.value = null
+                        } else {
+                            if (_previewingVoice.value == voice) _previewingVoice.value = null
+                        }
                     }
                 )
             } else {
@@ -786,8 +870,19 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     pitch = cfg.voicePitch,
                     speed = cfg.voiceSpeed,
                     languageTag = cfg.selectedLanguage.bcp47,
+                    onError = { ttsErr ->
+                        _voicePreviewError.value = if (!synthErrorMsg.isNullOrBlank()) {
+                            "ভয়েস প্রিভিউ চালু করা যায়নি ($synthErrorMsg)"
+                        } else {
+                            ttsErr
+                        }
+                    },
                     onDone = {
-                        if (_previewingVoice.value == voice) _previewingVoice.value = null
+                        if (isFilterPreview) {
+                            if (_previewingFilter.value == filter) _previewingFilter.value = null
+                        } else {
+                            if (_previewingVoice.value == voice) _previewingVoice.value = null
+                        }
                     }
                 )
             }
@@ -892,6 +987,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 voiceManager.playPcm24k(
                     pcmBytes = ttsPcm,
                     volume = cfg.voiceVolume,
+                    speed = cfg.voiceSpeed,
+                    filter = cfg.voiceFilter,
                     onDone = onDone
                 )
             } else {

@@ -464,52 +464,330 @@ class MiraAccessibilityService : AccessibilityService() {
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+        sealed class FastActionResult {
+            data class Completed(val message: String) : FastActionResult()
+            data class ContinueWithAgent(
+                val agentGoal: String,
+                val maxSteps: Int = 8,
+                val initialDelayMs: Long = 2000L,
+                val logMessage: String
+            ) : FastActionResult()
+            data object NotHandled : FastActionResult()
+        }
+
         private val localizedAliases = mapOf(
+            "ইউটিউব মিউজিক" to listOf("youtube music", "com.google.android.apps.youtube.music"),
             "ইউটিউব" to listOf("youtube", "com.google.android.youtube"),
             "यूट्यूब" to listOf("youtube", "com.google.android.youtube"),
             "youtube" to listOf("youtube", "com.google.android.youtube"),
             "ফেসবুক" to listOf("facebook", "com.facebook.katana", "com.facebook.lite"),
             "फेसबुक" to listOf("facebook", "com.facebook.katana"),
-            "হোয়াটসঅ্যাপ" to listOf("whatsapp", "com.whatsapp"),
+            "মেসেঞ্জার" to listOf("messenger", "com.facebook.orca", "com.facebook.mlite"),
+            "হোয়াটসঅ্যাপ" to listOf("whatsapp", "com.whatsapp", "com.whatsapp.w4b"),
             "व्हाट्सएप" to listOf("whatsapp", "com.whatsapp"),
             "ইনস্টাগ্রাম" to listOf("instagram", "com.instagram.android"),
             "इंस्टाग्राम" to listOf("instagram", "com.instagram.android"),
             "ক্রোম" to listOf("chrome", "com.android.chrome"),
             "क्रोम" to listOf("chrome", "com.android.chrome"),
             "গুগল" to listOf("google", "com.google.android.googlequicksearchbox"),
-            "প্লে স্টোর" to listOf("play store", "com.android.vending"),
-            "प्ले स्टोर" to listOf("play store", "com.android.vending"),
+            "প্লে স্টোর" to listOf("play store", "google play", "com.android.vending"),
+            "प्ले स्टोर" to listOf("play store", "google play", "com.android.vending"),
             "সেটিংস" to listOf("settings", "com.android.settings"),
             "सेटिंग्स" to listOf("settings", "com.android.settings"),
             "ক্যামেরা" to listOf("camera"),
             "कैमरा" to listOf("camera"),
-            "গ্যালারি" to listOf("gallery", "photos"),
-            "गैलरी" to listOf("gallery", "photos"),
+            "গ্যালারি" to listOf("gallery", "photos", "com.sec.android.gallery3d", "com.google.android.apps.photos"),
+            "गैलरी" to listOf("gallery", "photos", "com.google.android.apps.photos"),
+            "ফটোজ" to listOf("photos", "com.google.android.apps.photos"),
             "টেলিগ্রাম" to listOf("telegram", "org.telegram.messenger"),
             "জিমেইল" to listOf("gmail", "com.google.android.gm"),
             "ক্যালকুলেটর" to listOf("calculator"),
-            "ম্যাপস" to listOf("maps", "com.google.android.apps.maps")
+            "ম্যাপস" to listOf("maps", "com.google.android.apps.maps"),
+            "স্পটিফাই" to listOf("spotify", "com.spotify.music"),
+            "টিকটক" to listOf("tiktok", "com.zhiliaoapp.musically"),
+            "স্ন্যাপচ্যাট" to listOf("snapchat", "com.snapchat.android"),
+            "বিকাশ" to listOf("bkash", "com.bKash.customerapp"),
+            "নগদ" to listOf("nagad", "com.konasl.nagad"),
+            "ঘড়ি" to listOf("clock", "com.google.android.deskclock", "com.sec.android.app.clockpackage"),
+            "ফোন" to listOf("phone", "dialer"),
+            "মেসেজ" to listOf("messages", "messaging"),
+            "ফাইল" to listOf("files", "my files"),
+            "নোট" to listOf("notes", "keep notes")
         )
 
+        private val fillerWords = listOf(
+            "ঠিক আছে", "আচ্ছা", "আবার", "দয়া করে", "দয়া করে", "একটু", "প্লিজ", "আমার", "ফোনের",
+            "থেকে", "অ্যাপটি", "অ্যাপটা", "অ্যাপ", "খুলে দাও", "খুলে দে", "খোলো", "খোল", "ওপেন করো", "ওপেন কর", "ওপেন",
+            "চালু করো", "চালু কর", "চালাও", "টা", "টি",
+            "ठीक है", "अच्छा", "फिर से", "जरा", "प्लीज", "खोल दो", "खोलो", "चलाओ", "ऐप",
+            "please", "open", "launch", "start", "the", "app", "again", "ok", "okay"
+        )
+
+        private fun normalizeAppQuery(raw: String): String {
+            var s = raw.lowercase()
+                .replace(Regex("[।.,!?\"'`~:;()\\[\\]]"), " ")
+            fillerWords.forEach { w ->
+                s = s.replace(w, " ")
+            }
+            return s.replace(Regex("\\s+"), " ").trim()
+        }
+
+        private fun launchContext(context: Context): Context = instance ?: context
+
+        fun executeFastNativeAction(context: Context, goal: String): FastActionResult {
+            val ctx = launchContext(context)
+            val clean = goal.trim()
+            val g = clean.lowercase()
+
+            // 1. Flashlight / Torch
+            if (g.contains("টর্চ") || g.contains("ফ্ল্যাশ") || g.contains("ফ্লাশ") ||
+                g.contains("লাইট") || g.contains("टॉर्च") || g.contains("फ्लैश") ||
+                g.contains("torch") || g.contains("flashlight")
+            ) {
+                val turnOff = g.contains("অফ") || g.contains("বন্ধ") || g.contains("নেভা") ||
+                    g.contains("बंद") || g.contains("ऑफ") || g.contains("off")
+                val turnOn = !turnOff
+                val ok = toggleTorch(ctx, turnOn)
+                if (ok) {
+                    return FastActionResult.Completed(
+                        if (turnOn) "ফ্ল্যাশলাইট অন করে দিয়েছি!" else "ফ্ল্যাশলাইট বন্ধ করে দিয়েছি!"
+                    )
+                }
+            }
+
+            // 2. Volume / Mute control
+            if (g.contains("ভলিউম") || g.contains("সাউন্ড") || g.contains("আওয়াজ") ||
+                g.contains("आवाज") || g.contains("वॉल्यूम") || g.contains("volume")
+            ) {
+                val msg = adjustMediaVolume(ctx, g)
+                if (msg != null) return FastActionResult.Completed(msg)
+            }
+
+            // 3. YouTube open OR search/play
+            if (g.contains("ইউটিউব") || g.contains("यूट्यूब") || g.contains("youtube")) {
+                val isSearchOrPlay = g.contains("সার্চ") || g.contains("খোঁজ") || g.contains("গান") ||
+                    g.contains("ভিডিও") || g.contains("চালা") || g.contains("দেখাও") ||
+                    g.contains("सर्च") || g.contains("गाना") || g.contains("वीडियो") || g.contains("चलाओ") ||
+                    g.contains("search") || g.contains("play") || g.contains("watch")
+
+                if (!isSearchOrPlay) {
+                    val launched = launchAppFromAnyContext(ctx, "youtube") ||
+                        launchUrl(ctx, "https://www.youtube.com")
+                    if (launched) {
+                        return FastActionResult.Completed("YouTube খুলে দিয়েছি!")
+                    }
+                } else {
+                    val query = extractSearchQuery(clean, listOf("ইউটিউব", "यूट्यूब", "youtube", "তে", "এ", "মেঁ", "में", "पर", "on", "in"))
+                    if (query.isNotBlank()) {
+                        val opened = launchYouTubeSearch(ctx, query)
+                        if (opened) {
+                            val wantsPlay = g.contains("চালা") || g.contains("প্লে") || g.contains("শোনা") ||
+                                g.contains("দেখাও") || g.contains("चलाओ") || g.contains("play") || g.contains("watch")
+                            return if (wantsPlay && instance != null) {
+                                FastActionResult.ContinueWithAgent(
+                                    agentGoal = "YouTube search results for '$query' are opening. Tap the first matching video card to play it, then immediately return done.",
+                                    maxSteps = 6,
+                                    initialDelayMs = 2300L,
+                                    logMessage = "YouTube search launched for '$query'; tapping video..."
+                                )
+                            } else {
+                                FastActionResult.Completed("YouTube-এ \"$query\" খুলে দিয়েছি!")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Google / Chrome Search
+            if ((g.contains("গুগল") || g.contains("ক্রোম") || g.contains("google") || g.contains("chrome")) &&
+                (g.contains("সার্চ") || g.contains("খোঁজ") || g.contains("सर्च") || g.contains("search"))
+            ) {
+                val query = extractSearchQuery(clean, listOf("গুগল", "ক্রোম", "google", "chrome", "গুগলে", "ক্রোমে"))
+                if (query.isNotBlank() && launchUrl(ctx, "https://www.google.com/search?q=${Uri.encode(query)}")) {
+                    return FastActionResult.Completed("Google-এ \"$query\" সার্চ করে দিয়েছি!")
+                }
+            }
+
+            // 5. Dialer / Call (Play-policy compliant ACTION_DIAL — no CALL_PHONE needed)
+            if ((g.contains("ডায়াল") || g.contains("কল কর") || g.contains("कॉल") || g.contains("dial") || g.contains("call ")) &&
+                !g.contains("হোয়াটসঅ্যাপ") && !g.contains("whatsapp")
+            ) {
+                val digits = clean.filter { it.isDigit() || it == '+' }
+                val dialIntent = if (digits.length >= 3) {
+                    Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+                } else {
+                    Intent(Intent.ACTION_DIAL)
+                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { ctx.startActivity(dialIntent); true }.getOrDefault(false)) {
+                    return FastActionResult.Completed(
+                        if (digits.length >= 3) "ডায়ালারে $digits নম্বর তুলে দিয়েছি!" else "ফোন ডায়ালার খুলে দিয়েছি!"
+                    )
+                }
+            }
+
+            // 6. Alarms / Clock
+            if (g.contains("অ্যালার্ম") || g.contains("अलार्म") || g.contains("alarm")) {
+                val alarmIntent = Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { ctx.startActivity(alarmIntent); true }.getOrDefault(false)) {
+                    return FastActionResult.Completed("অ্যালার্ম স্ক্রিন খুলে দিয়েছি!")
+                }
+            }
+
+            // 7. Quick Settings sections (skip if user asked to clear cache across apps)
+            val wantsCacheClear = g.contains("ক্যাশ") || g.contains("कैश") || g.contains("cache")
+            if (!wantsCacheClear && (g.contains("সেটিং") || g.contains("सेटिंग") || g.contains("setting") ||
+                    g.contains("ওয়াইফাই") || g.contains("wifi") || g.contains("wi-fi") ||
+                    g.contains("ব্লুটুথ") || g.contains("bluetooth"))
+            ) {
+                val intent = when {
+                    g.contains("ওয়াইফাই") || g.contains("वाईफाई") || g.contains("wifi") || g.contains("wi-fi") ->
+                        Intent(Settings.ACTION_WIFI_SETTINGS)
+                    g.contains("ব্লুটুথ") || g.contains("ब्लूटूथ") || g.contains("bluetooth") ->
+                        Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                    g.contains("ডিসপ্লে") || g.contains("display") || g.contains("ব্রাইটনেস") ->
+                        Intent(Settings.ACTION_DISPLAY_SETTINGS)
+                    g.contains("সাউন্ড") || g.contains("sound") ->
+                        Intent(Settings.ACTION_SOUND_SETTINGS)
+                    g.contains("ব্যাটারি") || g.contains("battery") ->
+                        Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+                    g.contains("লোকেশন") || g.contains("location") ->
+                        Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                    g.contains("অ্যাপ") || g.contains("app") ->
+                        Intent(Settings.ACTION_APPLICATION_SETTINGS)
+                    else -> Intent(Settings.ACTION_SETTINGS)
+                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { ctx.startActivity(intent); true }.getOrDefault(false)) {
+                    return FastActionResult.Completed("সেটিংস খুলে দিয়েছি!")
+                }
+            }
+
+            // 8. Simple direct app launch for any installed app (even when Accessibility is active!)
+            val isComplexInApp = wantsCacheClear ||
+                g.contains("সার্চ") || g.contains("सर्च") || g.contains("search") ||
+                g.contains("মেসেজ") || g.contains("পাঠা") || g.contains("ক্লিয়ার") ||
+                g.contains("সাফ") || g.contains("সব অ্যাপ")
+            val hasOpenVerb = g.contains("খোল") || g.contains("খুলে") || g.contains("ওপেন") ||
+                g.contains("চালু") || g.contains("खोल") || g.contains("open") || g.contains("launch")
+
+            if (hasOpenVerb && !isComplexInApp) {
+                val appLabel = launchAppWithLabel(ctx, clean)
+                if (appLabel != null) {
+                    return FastActionResult.Completed("$appLabel খুলে দিয়েছি!")
+                }
+            }
+
+            return FastActionResult.NotHandled
+        }
+
+        private fun toggleTorch(context: Context, turnOn: Boolean): Boolean {
+            return runCatching {
+                val cm = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                val camId = cm.cameraIdList.firstOrNull { id ->
+                    cm.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                } ?: return false
+                cm.setTorchMode(camId, turnOn)
+                true
+            }.getOrDefault(false)
+        }
+
+        private fun adjustMediaVolume(context: Context, lowerGoal: String): String? {
+            return runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                val stream = android.media.AudioManager.STREAM_MUSIC
+                val max = am.getStreamMaxVolume(stream)
+                val cur = am.getStreamVolume(stream)
+                when {
+                    lowerGoal.contains("মিউট") || lowerGoal.contains("বন্ধ") || lowerGoal.contains("mute") -> {
+                        am.setStreamVolume(stream, 0, android.media.AudioManager.FLAG_SHOW_UI)
+                        "ভলিউম মিউট করেছি।"
+                    }
+                    lowerGoal.contains("ফুল") || lowerGoal.contains("সবচেয়ে বেশি") || lowerGoal.contains("max") -> {
+                        am.setStreamVolume(stream, max, android.media.AudioManager.FLAG_SHOW_UI)
+                        "ভলিউম ফুল করে দিয়েছি।"
+                    }
+                    lowerGoal.contains("কমা") || lowerGoal.contains("আস্তে") || lowerGoal.contains("कम") ||
+                        lowerGoal.contains("down") || lowerGoal.contains("low") -> {
+                        val next = (cur - maxOf(2, max / 5)).coerceAtLeast(0)
+                        am.setStreamVolume(stream, next, android.media.AudioManager.FLAG_SHOW_UI)
+                        "ভলিউম কমিয়ে দিয়েছি।"
+                    }
+                    lowerGoal.contains("বাড়া") || lowerGoal.contains("বেশি") || lowerGoal.contains("बढ़ा") ||
+                        lowerGoal.contains("up") || lowerGoal.contains("high") -> {
+                        val next = (cur + maxOf(2, max / 5)).coerceAtMost(max)
+                        am.setStreamVolume(stream, next, android.media.AudioManager.FLAG_SHOW_UI)
+                        "ভলিউম বাড়িয়ে দিয়েছি।"
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+        }
+
+        private fun extractSearchQuery(raw: String, extraStrip: List<String>): String {
+            var q = raw.lowercase()
+                .replace(Regex("[।.,!?\"'`~:;()\\[\\]]"), " ")
+            val commonVerbs = listOf(
+                "সার্চ করো", "সার্চ কর", "সার্চ", "খোঁজো", "খুঁজে দাও", "চালাও", "প্লে করো", "দেখাও", "শোনাও",
+                "খোলো", "খুলে দাও", "ওপেন করো", "ঠিক আছে", "একটু", "প্লিজ", "দয়া করে", "আবার",
+                "सर्च करो", "सर्च", "चलाओ", "दिखाओ", "खोलो", "प्लीज",
+                "search for", "search", "play", "watch", "open", "please", "on"
+            )
+            (extraStrip + commonVerbs).forEach { tok ->
+                q = q.replace(tok.lowercase(), " ")
+            }
+            return q.replace(Regex("\\s+"), " ").trim()
+        }
+
+        private fun launchYouTubeSearch(context: Context, query: String): Boolean {
+            val ytIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage("com.google.android.youtube")
+                putExtra("query", query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            if (runCatching { context.startActivity(ytIntent); true }.getOrDefault(false)) {
+                return true
+            }
+            return launchUrl(context, "https://www.youtube.com/results?search_query=${Uri.encode(query)}")
+        }
+
+        private fun launchUrl(context: Context, url: String): Boolean {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        }
+
         fun launchAppFromAnyContext(context: Context, query: String): Boolean {
-            val q = query.trim().lowercase()
-            if (q.isBlank()) return false
+            return launchAppWithLabel(context, query) != null
+        }
+
+        fun launchAppWithLabel(context: Context, query: String): String? {
+            val ctx = launchContext(context)
+            val rawLower = query.trim().lowercase()
+            val cleaned = normalizeAppQuery(rawLower)
+            val q = cleaned.ifBlank { rawLower }
+            if (q.isBlank()) return null
 
             if (q == "settings" || q.contains("সেটিং") || q.contains("सेटिंग")) {
                 val intent = Intent(Settings.ACTION_SETTINGS).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                return if (runCatching { ctx.startActivity(intent); true }.getOrDefault(false)) {
+                    "Settings"
+                } else null
             }
 
             val searchTokens = buildList {
-                add(q)
+                if (cleaned.isNotBlank()) add(cleaned)
+                add(rawLower)
                 localizedAliases.forEach { (k, aliases) ->
-                    if (q.contains(k)) addAll(aliases)
+                    if (rawLower.contains(k) || cleaned.contains(k)) addAll(aliases)
                 }
+                cleaned.split(" ").filter { it.length >= 3 }.forEach { add(it) }
             }.distinct()
 
-            val pm = context.packageManager
+            val pm = ctx.packageManager
             val mainIntent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
             }
@@ -530,16 +808,15 @@ class MiraAccessibilityService : AccessibilityService() {
                     val pkg = info.activityInfo.packageName.lowercase()
                     label.contains(tok) || pkg.contains(tok)
                 }
-            } ?: return false
+            } ?: return null
 
             val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            } ?: return false
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            } ?: return null
 
-            return runCatching {
-                context.startActivity(launchIntent)
-                true
-            }.getOrDefault(false)
+            return if (runCatching { ctx.startActivity(launchIntent); true }.getOrDefault(false)) {
+                match.loadLabel(pm).toString().ifBlank { query }
+            } else null
         }
     }
 }

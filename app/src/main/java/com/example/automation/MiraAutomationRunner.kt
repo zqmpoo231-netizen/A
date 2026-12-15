@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class AutomationState(
     val isRunning: Boolean = false,
@@ -41,25 +42,22 @@ object MiraAutomationRunner {
         onComplete: (String) -> Unit = {}
     ) {
         val cleanGoal = goal.trim()
+        val fastResult = MiraAccessibilityService.executeFastNativeAction(context, cleanGoal)
+        if (fastResult is MiraAccessibilityService.Companion.FastActionResult.Completed) {
+            activeJob?.cancel()
+            activeJob = null
+            _state.value = AutomationState(
+                isRunning = false,
+                goal = cleanGoal,
+                narration = fastResult.message,
+                logs = listOf("Fast action completed: ${fastResult.message}")
+            )
+            onComplete(fastResult.message)
+            return
+        }
+
         val service = MiraAccessibilityService.instance
-
-        // If user just asked to open an app (e.g., "ইউটিউব খোলো"), launch it directly even if Accessibility isn't on yet!
         if (service == null) {
-            if (isSimpleOpenAppGoal(cleanGoal)) {
-                val launched = MiraAccessibilityService.launchAppFromAnyContext(context, cleanGoal)
-                if (launched) {
-                    val doneMsg = "অ্যাপ খুলে দিয়েছি!"
-                    _state.value = AutomationState(
-                        isRunning = false,
-                        goal = cleanGoal,
-                        narration = doneMsg,
-                        logs = listOf("Direct launch succeeded: $cleanGoal")
-                    )
-                    onComplete(doneMsg)
-                    return
-                }
-            }
-
             val errMsg = "ফোনের ভেতরে কাজ করার জন্য Settings থেকে Mira Device Agent (Accessibility) অন করুন।"
             _state.value = AutomationState(
                 isRunning = false,
@@ -87,14 +85,30 @@ object MiraAutomationRunner {
             return
         }
 
-        activeJob?.cancel()
-        activeJob = scope.launch {
-            val stepHistory = mutableListOf<String>()
-            val logs = mutableListOf("শুরু করছি: $cleanGoal")
-            val maxSteps = if (cleanGoal.lowercase().let {
+        val effectiveGoal: String
+        val initialDelayMs: Long
+        val maxSteps: Int
+        val initialLog: String
+
+        if (fastResult is MiraAccessibilityService.Companion.FastActionResult.ContinueWithAgent) {
+            effectiveGoal = fastResult.agentGoal
+            initialDelayMs = fastResult.initialDelayMs
+            maxSteps = fastResult.maxSteps
+            initialLog = fastResult.logMessage
+        } else {
+            effectiveGoal = cleanGoal
+            initialDelayMs = 250L
+            maxSteps = if (cleanGoal.lowercase().let {
                     it.contains("ক্যাশ") || it.contains("कैश") || it.contains("cache") || it.contains("সব")
                 }
             ) 100 else 35
+            initialLog = "শুরু করছি: $cleanGoal"
+        }
+
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            val stepHistory = mutableListOf<String>()
+            val logs = mutableListOf(initialLog)
             val installedApps = service.getInstalledAppsSample()
 
             _state.value = AutomationState(
@@ -102,20 +116,22 @@ object MiraAutomationRunner {
                 goal = cleanGoal,
                 currentStep = 0,
                 maxSteps = maxSteps,
-                narration = "কাজ শুরু করছি: $cleanGoal",
+                narration = initialLog,
                 logs = logs.toList()
             )
+
+            if (initialDelayMs > 0L) delay(initialDelayMs)
 
             var finalSummary = "কাজটি শেষ হয়েছে।"
 
             for (step in 1..maxSteps) {
                 val snapshot = service.captureUiSnapshot()
-                val screenshot = service.takeScreenBitmap()
+                val screenshot = withTimeoutOrNull(2500L) { service.takeScreenBitmap() }
 
                 val planResult = gemini.planNextDeviceAction(
                     apiKey = apiKey,
                     preferredModel = model,
-                    goal = cleanGoal,
+                    goal = effectiveGoal,
                     currentPackage = snapshot.packageName,
                     uiDump = snapshot.dump,
                     installedAppsHint = installedApps,
@@ -238,14 +254,6 @@ object MiraAutomationRunner {
             _state.value = _state.value.copy(isRunning = false, narration = finalSummary)
             onComplete(finalSummary)
         }
-    }
-
-    private fun isSimpleOpenAppGoal(goal: String): Boolean {
-        val g = goal.lowercase()
-        val hasOpenVerb = g.contains("খোল") || g.contains("ওপেন") || g.contains("खोलो") || g.contains("open ") || g.contains("launch ")
-        val isComplex = g.contains("ক্যাশ") || g.contains("कैश") || g.contains("cache") ||
-            g.contains("সার্চ") || g.contains("सर्च") || g.contains("চালাও") || g.contains("play ") || g.contains("ক্লিয়ার")
-        return hasOpenVerb && !isComplex
     }
 
     fun stopTask() {

@@ -10,14 +10,17 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.PlaybackParams
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
 import com.example.data.AutomationIntentParser
 import com.example.data.MiraLanguage
+import com.example.data.MiraVoiceFilter
 import com.example.data.VideoActionSegment
 import com.example.data.VideoActionSelector
+import com.example.voice.VoiceFilterProcessor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +107,11 @@ class GeminiLiveCallClient(
     private var activeVolume = 0.9f
 
     @Volatile
+    private var activeVoiceFilter: MiraVoiceFilter = MiraVoiceFilter.CUTE_BUBBLY
+
+    private val voiceFilterProcessor = VoiceFilterProcessor(24000, activeVoiceFilter)
+
+    @Volatile
     private var availableSegments: List<VideoActionSegment> = emptyList()
 
     private val userTranscriptBuffer = StringBuilder()
@@ -134,7 +142,7 @@ class GeminiLiveCallClient(
     private var activeVoiceName: String = "Leda"
     private var activeLanguage: MiraLanguage = MiraLanguage.BENGALI
     private var activeEnableSearch: Boolean = true
-    private var useMinimalSetup = false
+    private var setupFallbackLevel = 0 // 0=full, 1=tools without search, 2=minimal
     private var useLegacyMediaChunks = false
     private var reconnectCount = 0
 
@@ -151,6 +159,7 @@ class GeminiLiveCallClient(
         enableSearch: Boolean,
         earpieceMode: Boolean,
         voiceVolume: Float,
+        voiceFilter: MiraVoiceFilter,
         videoSegments: List<VideoActionSegment>
     ) {
         stopSession()
@@ -162,8 +171,11 @@ class GeminiLiveCallClient(
         activeEnableSearch = enableSearch
         currentEarpieceMode = earpieceMode
         activeVolume = voiceVolume.coerceIn(0.2f, 1.0f)
+        activeVoiceFilter = voiceFilter
+        voiceFilterProcessor.setFilter(voiceFilter)
+        voiceFilterProcessor.resetState()
         availableSegments = videoSegments
-        useMinimalSetup = false
+        setupFallbackLevel = 0
         useLegacyMediaChunks = false
         reconnectCount = 0
 
@@ -251,12 +263,12 @@ class GeminiLiveCallClient(
                 !useLegacyMediaChunks && setupCompleted -> {
                     useLegacyMediaChunks = true
                 }
-                !useMinimalSetup -> {
-                    useMinimalSetup = true
+                setupFallbackLevel < 2 -> {
+                    setupFallbackLevel++
                     useLegacyMediaChunks = false
                 }
                 else -> {
-                    useMinimalSetup = false
+                    setupFallbackLevel = 0
                     useLegacyMediaChunks = false
                     candidateIndex++
                 }
@@ -294,20 +306,20 @@ class GeminiLiveCallClient(
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", activeSystemPrompt)))
             })
-            if (!useMinimalSetup) {
+            if (setupFallbackLevel < 2) {
                 put(
                     "inputAudioTranscription",
                     JSONObject().put("languageCodes", JSONArray().put(activeLanguage.bcp47))
                 )
                 put("outputAudioTranscription", JSONObject())
-                put("tools", buildToolsJson())
+                put("tools", buildToolsJson(includeGoogleSearch = setupFallbackLevel == 0))
             }
         }
         val frame = JSONObject().put("setup", setup)
         ws.send(frame.toString())
     }
 
-    private fun buildToolsJson(): JSONArray {
+    private fun buildToolsJson(includeGoogleSearch: Boolean): JSONArray {
         val declarations = JSONArray().apply {
             put(JSONObject().apply {
                 put("name", "play_video_clip")
@@ -363,7 +375,7 @@ class GeminiLiveCallClient(
 
         val tools = JSONArray()
         tools.put(JSONObject().put("functionDeclarations", declarations))
-        if (activeEnableSearch) {
+        if (activeEnableSearch && includeGoogleSearch) {
             tools.put(JSONObject().put("googleSearch", JSONObject()))
         }
         return tools
@@ -784,6 +796,12 @@ class GeminiLiveCallClient(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build().apply {
                 setVolume(activeVolume)
+                runCatching {
+                    val pp = PlaybackParams()
+                        .setPitch(activeVoiceFilter.pitch.coerceIn(0.85f, 1.30f))
+                        .setSpeed(1.0f)
+                    playbackParams = pp
+                }
                 play()
             }
     }
@@ -833,6 +851,7 @@ class GeminiLiveCallClient(
     private fun writePcmSafely(bytes: ByteArray) {
         if (bytes.isEmpty()) return
         runCatching {
+            voiceFilterProcessor.processPcm16InPlace(bytes, bytes.size)
             var written = 0
             while (written < bytes.size && !isEndedByUser) {
                 val res = audioTrack?.write(bytes, written, bytes.size - written) ?: break
@@ -869,6 +888,18 @@ class GeminiLiveCallClient(
     fun updateVoiceVolume(volume: Float) {
         activeVolume = volume.coerceIn(0.2f, 1.0f)
         runCatching { audioTrack?.setVolume(activeVolume) }
+    }
+
+    fun updateVoiceFilter(filter: MiraVoiceFilter) {
+        activeVoiceFilter = filter
+        voiceFilterProcessor.setFilter(filter)
+        runCatching {
+            audioTrack?.let { track ->
+                val pp = track.playbackParams
+                pp.pitch = filter.pitch.coerceIn(0.85f, 1.30f)
+                track.playbackParams = pp
+            }
+        }
     }
 
     fun setMicMuted(muted: Boolean) {

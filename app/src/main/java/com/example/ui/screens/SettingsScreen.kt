@@ -119,7 +119,7 @@ fun SettingsScreen(
                 SettingsRowItem(
                     icon = Icons.Rounded.RecordVoiceOver,
                     title = "Voice & language",
-                    subtitle = "${config.sweetVoice.apiVoiceName} • ${config.selectedLanguage.nativeLabel} • ${"%.1f".format(config.voiceSpeed)}x",
+                    subtitle = "${config.sweetVoice.apiVoiceName} • ${config.voiceFilter.title.substringBefore(" (")} • ${config.selectedLanguage.nativeLabel}",
                     tag = "settings_row_voice_lang",
                     onClick = onOpenVoiceLanguage
                 )

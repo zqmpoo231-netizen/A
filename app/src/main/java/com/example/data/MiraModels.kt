@@ -81,6 +81,79 @@ enum class MiraSweetVoice(
     }
 }
 
+enum class MiraVoiceFilter(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val pitch: Float,
+    val warmthGainDb: Float,
+    val mudCutDb: Float,
+    val presenceGainDb: Float,
+    val airGainDb: Float,
+    val reverbMix: Float
+) {
+    CUTE_BUBBLY(
+        id = "cute_bubbly",
+        title = "সুপার কিউট ও আদুরে (Cute & Sweet)",
+        subtitle = "হালকা উঁচু সুর, ঝকঝকে, প্রাণবন্ত ও আদুরে কণ্ঠ",
+        pitch = 1.11f,
+        warmthGainDb = 2.2f,
+        mudCutDb = -3.0f,
+        presenceGainDb = 4.0f,
+        airGainDb = 5.6f,
+        reverbMix = 0.06f
+    ),
+    SILKY_DOLL(
+        id = "silky_doll",
+        title = "ডল সুইট (Silky Doll)",
+        subtitle = "আরও মিষ্টি, কোমল ও পাতলা কিউট টোন",
+        pitch = 1.16f,
+        warmthGainDb = 1.4f,
+        mudCutDb = -3.4f,
+        presenceGainDb = 4.6f,
+        airGainDb = 6.2f,
+        reverbMix = 0.08f
+    ),
+    SOFT_ROMANTIC(
+        id = "soft_romantic",
+        title = "সফট রোমান্টিক (Soft Cozy)",
+        subtitle = "নরম, উষ্ণ, ঘনিষ্ঠ ও মায়াবী কণ্ঠ",
+        pitch = 1.05f,
+        warmthGainDb = 3.8f,
+        mudCutDb = -2.6f,
+        presenceGainDb = 2.0f,
+        airGainDb = 2.8f,
+        reverbMix = 0.13f
+    ),
+    NATURAL_SWEET(
+        id = "natural_sweet",
+        title = "স্বাভাবিক মিষ্টি (Natural Sweet)",
+        subtitle = "পরিষ্কার, স্বাভাবিক ও মিষ্টি মেয়েলি কণ্ঠ",
+        pitch = 1.03f,
+        warmthGainDb = 1.8f,
+        mudCutDb = -2.2f,
+        presenceGainDb = 2.5f,
+        airGainDb = 3.6f,
+        reverbMix = 0.04f
+    ),
+    CRYSTAL_CLEAR(
+        id = "crystal_clear",
+        title = "ক্রিস্টাল ক্লিয়ার (Crystal Wideband)",
+        subtitle = "ফোনের চাপা সাউন্ড মুক্ত ঝকঝকে কণ্ঠ",
+        pitch = 1.00f,
+        warmthGainDb = 1.6f,
+        mudCutDb = -3.6f,
+        presenceGainDb = 3.6f,
+        airGainDb = 5.2f,
+        reverbMix = 0.0f
+    );
+
+    companion object {
+        fun fromId(id: String?): MiraVoiceFilter =
+            entries.firstOrNull { it.id == id } ?: CUTE_BUBBLY
+    }
+}
+
 enum class MiraOrbStyle(val id: String, val title: String) {
     CLASSIC("classic", "Aurora Violet"),
     ROSE_GLOW("rose", "Rose Quartz"),
@@ -187,6 +260,7 @@ data class MiraConfig(
     val voiceSpeed: Float = 1.0f,
     val voiceVolume: Float = 0.9f,
     val sweetVoice: MiraSweetVoice = MiraSweetVoice.LEDA,
+    val voiceFilter: MiraVoiceFilter = MiraVoiceFilter.CUTE_BUBBLY,
     val onboardingCompleted: Boolean = false,
     val selectedModel: String = "auto",
     val resolvedChatModel: String = "",
@@ -275,30 +349,38 @@ object VideoActionSelector {
 }
 
 object AutomationIntentParser {
-    private val actionVerbs = listOf(
+    private val openOrRunVerbs = listOf(
         "খোলো", "খোল", "ওপেন", "চালু কর", "চালাও", "ক্লিয়ার কর", "পরিষ্কার কর",
         "সাফ কর", "মুছে দাও", "ক্যাশ", "সেটিংস", "সার্চ কর", "খোঁজো", "দেখাও",
-        "অন কর", "অফ কর", "বন্ধ কর", "পাঠাও", "মেসেজ কর",
+        "অন কর", "অফ কর", "বন্ধ কর", "পাঠাও", "মেসেজ কর", "কল কর", "বাড়াও", "কমাও",
+        "জ্বালাও", "নেভাও", "সেট কর",
         "खोलो", "चलाओ", "चालू करो", "साफ करो", "क्लियर करो", "कैश", "सर्च करो",
-        "ऑन करो", "बंद करो", "दिखाओ",
-        "open ", "launch ", "clear cache", "turn on ", "turn off "
+        "ऑन करो", "बंद करो", "दिखाओ", "बढ़ाओ", "कम करो", "जलाओ", "कॉल करो",
+        "open ", "launch ", "clear cache", "turn on ", "turn off ", "play ", "search "
     )
 
-    private val appTargets = listOf(
+    private val appOrDeviceTargets = listOf(
         "ইউটিউব", "यूट्यूब", "youtube",
         "ফেসবুক", "फेसबुक", "facebook",
         "হোয়াটসঅ্যাপ", "व्हाट्सएप", "whatsapp",
+        "মেসেঞ্জার", "messenger",
         "ক্রোম", "क्रोम", "chrome",
+        "গুগল", "गूगल", "google",
         "প্লে স্টোর", "प्ले स्टोर", "play store",
         "সেটিংস", "सेटिंग्स", "settings",
         "ইনস্টাগ্রাম", "इंस्टाग्राम", "instagram",
         "টেলিগ্রাম", "टेलीग्राम", "telegram",
         "জিমেইল", "जीमेल", "gmail",
         "ক্যামেরা", "कैमरा", "camera",
-        "গ্যালারি", "गैलरी", "gallery",
+        "গ্যালারি", "गैलरी", "gallery", "photos",
         "ওয়াইফাই", "वाईफाई", "wifi", "wi-fi",
         "ব্লুটুথ", "ब्लूटूथ", "bluetooth",
-        "অ্যাপ", "ऐप", "app", "ফোন", "फोन"
+        "টর্চ", "ফ্ল্যাশ", "লাইট", "टॉर्च", "फ्लैश", "torch", "flashlight",
+        "ভলিউম", "সাউন্ড", "আওয়াজ", "वॉल्यूम", "volume", "sound",
+        "অ্যালার্ম", "ঘড়ি", "अलार्म", "alarm", "clock",
+        "ক্যালকুলেটর", "calculator", "ম্যাপস", "maps",
+        "স্পটিফাই", "spotify", "বিকাশ", "bkash", "নগদ", "nagad",
+        "ডায়াল", "ফোন", "অ্যাপ", "ऐप", "app", "फोन"
     )
 
     private val conversationalExclude = listOf(
@@ -312,12 +394,18 @@ object AutomationIntentParser {
         if (lower.length < 4) return null
         if (conversationalExclude.any { lower == it }) return null
 
-        val hasAction = actionVerbs.any { lower.contains(it) }
-        val hasAppTarget = appTargets.any { lower.contains(it) }
+        val hasAction = openOrRunVerbs.any { lower.contains(it) }
+        val hasTarget = appOrDeviceTargets.any { lower.contains(it) }
+
+        val looksLikeOpenSpecificApp = (lower.contains("খোল") || lower.contains("খুলে") ||
+            lower.contains("ওপেন") || lower.contains("खोलो") ||
+            lower.startsWith("open ") || lower.startsWith("launch ")) &&
+            !lower.contains("চোখ") && !lower.contains("মুখ") && !lower.contains("মনে")
 
         return when {
             lower.contains("ক্যাশ") || lower.contains("कैश") || lower.contains("cache") -> text
-            hasAction && hasAppTarget -> text
+            hasAction && hasTarget -> text
+            looksLikeOpenSpecificApp -> text
             else -> null
         }
     }

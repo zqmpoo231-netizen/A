@@ -133,6 +133,9 @@ class MainActivity : ComponentActivity() {
                 val cameraVisionEnabled by viewModel.cameraVisionEnabled.collectAsStateWithLifecycle()
                 val isEarpieceActive by viewModel.isEarpieceActive.collectAsStateWithLifecycle()
                 val previewingVoice by viewModel.previewingVoice.collectAsStateWithLifecycle()
+                val previewingFilter by viewModel.previewingFilter.collectAsStateWithLifecycle()
+                val isLoadingVoicePreview by viewModel.isLoadingVoicePreview.collectAsStateWithLifecycle()
+                val voicePreviewError by viewModel.voicePreviewError.collectAsStateWithLifecycle()
 
                 if (!isPrefsLoaded) {
                     return@MiraTheme
@@ -358,11 +361,16 @@ class MainActivity : ComponentActivity() {
                             VoiceAndLanguageSubScreen(
                                 config = config,
                                 previewingVoice = previewingVoice,
+                                previewingFilter = previewingFilter,
+                                isLoadingVoicePreview = isLoadingVoicePreview,
+                                voicePreviewError = voicePreviewError,
                                 onSetAssistantName = viewModel::setAssistantName,
                                 onSelectLanguage = viewModel::setSelectedLanguage,
                                 onSelectResponseStyle = viewModel::setResponseStyle,
                                 onSelectSweetVoice = viewModel::setSweetVoice,
                                 onPreviewSweetVoice = viewModel::previewSweetVoice,
+                                onSelectVoiceFilter = viewModel::setVoiceFilter,
+                                onPreviewVoiceFilter = viewModel::previewVoiceFilter,
                                 onUpdateVoiceAndSearch = viewModel::updateVoiceAndSearchSettings,
                                 onSetVoiceVolume = viewModel::setVoiceVolume,
                                 onToggleEarpiece = viewModel::toggleEarpieceMode,

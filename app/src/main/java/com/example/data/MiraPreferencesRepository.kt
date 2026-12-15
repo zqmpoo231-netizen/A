@@ -52,6 +52,7 @@ class MiraPreferencesRepository(private val context: Context) {
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
         val VOICE_VOLUME = floatPreferencesKey("voice_volume")
         val SWEET_VOICE = stringPreferencesKey("sweet_voice")
+        val VOICE_FILTER = stringPreferencesKey("voice_filter")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val SELECTED_MODEL = stringPreferencesKey("selected_model")
         val RESOLVED_CHAT_MODEL = stringPreferencesKey("resolved_chat_model")
@@ -103,6 +104,7 @@ class MiraPreferencesRepository(private val context: Context) {
             voiceSpeed = prefs[Keys.VOICE_SPEED] ?: 1.0f,
             voiceVolume = prefs[Keys.VOICE_VOLUME] ?: 0.9f,
             sweetVoice = MiraSweetVoice.fromApiName(prefs[Keys.SWEET_VOICE]),
+            voiceFilter = MiraVoiceFilter.fromId(prefs[Keys.VOICE_FILTER]),
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             selectedModel = prefs[Keys.SELECTED_MODEL] ?: "auto",
             resolvedChatModel = prefs[Keys.RESOLVED_CHAT_MODEL] ?: "",
@@ -187,6 +189,10 @@ class MiraPreferencesRepository(private val context: Context) {
 
     suspend fun setSweetVoice(voice: MiraSweetVoice) {
         context.miraDataStore.edit { it[Keys.SWEET_VOICE] = voice.apiVoiceName }
+    }
+
+    suspend fun setVoiceFilter(filter: MiraVoiceFilter) {
+        context.miraDataStore.edit { it[Keys.VOICE_FILTER] = filter.id }
     }
 
     suspend fun saveResolvedModels(chatModel: String, liveModel: String) {

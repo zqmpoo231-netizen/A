@@ -9,12 +9,18 @@ import com.example.data.MiraConfig
 import com.example.data.SystemPrompts
 import com.example.data.VideoActionSegment
 import com.example.data.VideoClipRole
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -42,7 +48,8 @@ data class DeviceActionPlan(
 
 data class DiscoveredModels(
     val chatModels: List<String>,
-    val liveModels: List<String>
+    val liveModels: List<String>,
+    val ttsModels: List<String> = emptyList()
 )
 
 class GeminiClient {
@@ -88,6 +95,7 @@ class GeminiClient {
                     val arr = root.optJSONArray("models") ?: JSONArray()
                     val chatList = mutableListOf<String>()
                     val liveList = mutableListOf<String>()
+                    val ttsList = mutableListOf<String>()
 
                     for (i in 0 until arr.length()) {
                         val m = arr.optJSONObject(i) ?: continue
@@ -104,6 +112,9 @@ class GeminiClient {
                         if ("bidiGenerateContent" in methods && !id.contains("translate", ignoreCase = true)) {
                             liveList.add(id)
                         }
+                        if ("generateContent" in methods && id.contains("tts", ignoreCase = true)) {
+                            ttsList.add(id)
+                        }
                         if ("generateContent" in methods &&
                             !id.contains("embedding", ignoreCase = true) &&
                             !id.contains("imagen", ignoreCase = true) &&
@@ -117,7 +128,7 @@ class GeminiClient {
 
                     val sortedChat = chatList.sortedBy { chatModelRank(it) }
                     val sortedLive = liveList.sortedBy { liveModelRank(it) }
-                    val discovered = DiscoveredModels(sortedChat, sortedLive)
+                    val discovered = DiscoveredModels(sortedChat, sortedLive, ttsList.distinct())
                     cachedKey = trimmed
                     cachedModels = discovered
                     discovered
@@ -424,7 +435,7 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
             val candidates = buildList {
                 preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
                 discovered?.chatModels?.take(4)?.let { addAll(it) }
-                addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
+                addAll(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"))
             }.distinct()
 
             val promptText = buildString {
@@ -710,15 +721,20 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
             val cleanText = text.trim()
             if (key.isBlank() || cleanText.isBlank()) error("Missing API key or text")
 
-            val modelsToTry = listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
-            var lastError: Throwable? = null
+            val discovered = discoverModels(key).getOrNull()
+            val modelsToTry = buildList {
+                discovered?.ttsModels?.let { addAll(it) }
+                add("gemini-2.5-flash-preview-tts")
+                add("gemini-2.5-pro-preview-tts")
+            }.distinct()
 
+            var lastError: Throwable? = null
             for (modelId in modelsToTry) {
                 val payload = JSONObject().apply {
                     put("contents", JSONArray().put(
                         JSONObject().apply {
                             put("parts", JSONArray().put(
-                                JSONObject().put("text", "Speak warmly, naturally, and expressively: $cleanText")
+                                JSONObject().put("text", "Speak warmly, sweetly, and expressively: $cleanText")
                             ))
                         }
                     ))
@@ -758,8 +774,7 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
                             val inlineData = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                             val dataB64 = inlineData.optString("data", "")
                             if (dataB64.isNotBlank()) {
-                                val bytes = Base64.decode(dataB64, Base64.DEFAULT)
-                                pcmOut.write(bytes)
+                                pcmOut.write(Base64.decode(dataB64, Base64.DEFAULT))
                             }
                         }
                         val bytes = pcmOut.toByteArray()
@@ -770,7 +785,147 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
                 if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
                 lastError = attempt.exceptionOrNull()
             }
+
+            // Fallback: 1-shot Live WebSocket audio synthesis so preview works with Live Call voices on any key tier
+            val liveCandidates = buildList {
+                discovered?.liveModels?.let { addAll(it) }
+                addAll(
+                    listOf(
+                        "gemini-2.5-flash-native-audio-preview-12-2025",
+                        "gemini-2.5-flash-native-audio-preview-09-2025",
+                        "gemini-live-2.5-flash-native-audio",
+                        "gemini-2.0-flash-live-001",
+                        "gemini-4-live"
+                    )
+                )
+            }.distinct().take(4)
+
+            for (liveModel in liveCandidates) {
+                val livePcm = synthesizeViaLiveWebSocket(key, liveModel, cleanText, voiceName)
+                if (livePcm != null && livePcm.isNotEmpty()) {
+                    return@runCatching livePcm
+                }
+            }
+
             throw lastError ?: IllegalStateException("TTS synthesis failed")
+        }
+    }
+
+    private suspend fun synthesizeViaLiveWebSocket(
+        apiKey: String,
+        modelId: String,
+        text: String,
+        voiceName: String
+    ): ByteArray? = withTimeoutOrNull(10_000L) {
+        val deferred = CompletableDeferred<ByteArray?>()
+        val pcmBuffer = ByteArrayOutputStream()
+        val wsUrl =
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+        val request = Request.Builder().url(wsUrl).build()
+
+        val socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val setup = JSONObject().apply {
+                    put("model", "models/$modelId")
+                    put("generationConfig", JSONObject().apply {
+                        put("responseModalities", JSONArray().put("AUDIO"))
+                        put("speechConfig", JSONObject().apply {
+                            put("voiceConfig", JSONObject().apply {
+                                put("prebuiltVoiceConfig", JSONObject().apply {
+                                    put("voiceName", voiceName)
+                                })
+                            })
+                        })
+                    })
+                    put("systemInstruction", JSONObject().apply {
+                        put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "text",
+                                    "Read the exact sentence the user sends aloud warmly, sweetly, and expressively. Do not add any extra words."
+                                )
+                            )
+                        )
+                    })
+                }
+                webSocket.send(JSONObject().put("setup", setup).toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, textMsg: String) {
+                handleLiveTtsMessage(webSocket, textMsg, text, pcmBuffer, deferred)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                handleLiveTtsMessage(webSocket, bytes.utf8(), text, pcmBuffer, deferred)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val collected = pcmBuffer.toByteArray()
+                if (!deferred.isCompleted) deferred.complete(collected.takeIf { it.isNotEmpty() })
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val collected = pcmBuffer.toByteArray()
+                if (!deferred.isCompleted) deferred.complete(collected.takeIf { it.isNotEmpty() })
+            }
+        })
+
+        try {
+            deferred.await()
+        } finally {
+            runCatching { socket.close(1000, "Done") }
+        }
+    }
+
+    private fun handleLiveTtsMessage(
+        ws: WebSocket,
+        raw: String,
+        targetText: String,
+        pcmBuffer: ByteArrayOutputStream,
+        deferred: CompletableDeferred<ByteArray?>
+    ) {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (root.has("error")) {
+            if (!deferred.isCompleted) deferred.complete(null)
+            return
+        }
+        if (root.has("setupComplete")) {
+            val content = JSONObject().put(
+                "clientContent",
+                JSONObject().apply {
+                    put(
+                        "turns",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("role", "user")
+                                put("parts", JSONArray().put(JSONObject().put("text", targetText)))
+                            }
+                        )
+                    )
+                    put("turnComplete", true)
+                }
+            )
+            ws.send(content.toString())
+            return
+        }
+
+        val serverContent = root.optJSONObject("serverContent") ?: return
+        val parts = serverContent.optJSONObject("modelTurn")?.optJSONArray("parts")
+        if (parts != null) {
+            for (i in 0 until parts.length()) {
+                val inlineData = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                val mime = inlineData.optString("mimeType", "")
+                val b64 = inlineData.optString("data", "")
+                if (mime.startsWith("audio/pcm") && b64.isNotBlank()) {
+                    pcmBuffer.write(Base64.decode(b64, Base64.DEFAULT))
+                }
+            }
+        }
+        if (serverContent.optBoolean("turnComplete", false)) {
+            val bytes = pcmBuffer.toByteArray()
+            if (!deferred.isCompleted) deferred.complete(bytes.takeIf { it.isNotEmpty() })
+            runCatching { ws.close(1000, "TTS complete") }
         }
     }
 

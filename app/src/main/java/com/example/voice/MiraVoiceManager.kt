@@ -11,6 +11,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -20,14 +21,17 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.example.data.MiraVoiceFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -63,9 +67,14 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pcmTrack: AudioTrack? = null
     private var pcmJob: Job? = null
+    private var ttsJob: Job? = null
+    @Volatile
+    private var activeFilter: MiraVoiceFilter = MiraVoiceFilter.CUTE_BUBBLY
+    private val filterProcessor = VoiceFilterProcessor(24000, activeFilter)
     private var onFinalResultCallback: ((String) -> Unit)? = null
     private var onErrorCallback: ((String) -> Unit)? = null
     private var onSpeakDoneCallback: (() -> Unit)? = null
+    private var onSpeakErrorCallback: ((String) -> Unit)? = null
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -108,10 +117,25 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
                 mainHandler.post {
                     val cb = onSpeakDoneCallback
                     onSpeakDoneCallback = null
+                    val errCb = onSpeakErrorCallback
+                    onSpeakErrorCallback = null
+                    errCb?.invoke("ডিভাইস ভয়েস প্লে করা যায়নি (Error $errorCode)")
                     cb?.invoke()
                 }
             }
         })
+    }
+
+    fun setVoiceFilter(filter: MiraVoiceFilter) {
+        activeFilter = filter
+        filterProcessor.setFilter(filter)
+        runCatching {
+            pcmTrack?.let { track ->
+                val params = track.playbackParams
+                params.pitch = filter.pitch.coerceIn(0.85f, 1.30f)
+                track.playbackParams = params
+            }
+        }
     }
 
     fun setEarpieceMode(enabled: Boolean) {
@@ -186,56 +210,98 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
         pitch: Float = 1.12f,
         speed: Float = 1.0f,
         languageTag: String = "bn-BD",
+        onError: ((String) -> Unit)? = null,
         onDone: (() -> Unit)? = null
     ) {
-        if (!ttsReady || text.isBlank()) {
+        if (text.isBlank()) {
             onDone?.invoke()
             return
         }
-        onSpeakDoneCallback = onDone
-        applyAudioRouting(_isEarpieceActive.value)
-
-        val isHindi = languageTag.startsWith("hi", ignoreCase = true) ||
-            text.any { it in '\u0900'..'\u097F' }
-        val targetLocale = if (isHindi) Locale.forLanguageTag("hi-IN") else Locale.forLanguageTag("bn-BD")
-        val langResult = tts?.setLanguage(targetLocale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.setLanguage(Locale.forLanguageTag("bn-IN"))
-        }
-
-        // Prefer a sweet female voice if available in device TTS voices
-        runCatching {
-            val voices = tts?.voices
-            val femaleVoice = voices?.firstOrNull { v ->
-                v.locale.language == targetLocale.language &&
-                    (v.name.contains("female", true) ||
-                        v.name.contains("-f-", true) ||
-                        v.name.contains("bn-bd-x-ban", true) ||
-                        v.name.contains("hi-in-x-hia", true) ||
-                        v.name.contains("sfg", true))
+        stopSpeaking()
+        ttsJob = audioScope.launch {
+            // Wait up to 1.5s if TextToSpeech engine just initialized
+            var waited = 0
+            while (!ttsReady && waited < 1500 && isActive) {
+                delay(100)
+                waited += 100
             }
-            if (femaleVoice != null) tts?.voice = femaleVoice
-        }
-
-        tts?.setPitch(pitch.coerceIn(0.8f, 1.5f))
-        tts?.setSpeechRate(speed.coerceIn(0.75f, 1.35f))
-
-        val params = Bundle().apply {
-            val stream = if (_isEarpieceActive.value) {
-                AudioManager.STREAM_VOICE_CALL
-            } else {
-                AudioManager.STREAM_MUSIC
+            if (!ttsReady) {
+                mainHandler.post {
+                    onError?.invoke("ফোনের ভয়েস ইঞ্জিন প্রস্তুত নয়। ইন্টারনেট চালু করে বা সেটিংস থেকে Google TTS চেক করুন।")
+                    onDone?.invoke()
+                }
+                return@launch
             }
-            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, stream)
-        }
 
-        _isSpeaking.value = true
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+            mainHandler.post {
+                onSpeakDoneCallback = onDone
+                onSpeakErrorCallback = onError
+                applyAudioRouting(_isEarpieceActive.value)
+
+                val isHindi = languageTag.startsWith("hi", ignoreCase = true) ||
+                    text.any { it in '\u0900'..'\u097F' }
+                val targetLocale = if (isHindi) Locale.forLanguageTag("hi-IN") else Locale.forLanguageTag("bn-BD")
+                var langResult = tts?.setLanguage(targetLocale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    langResult = tts?.setLanguage(
+                        if (isHindi) Locale.forLanguageTag("hi") else Locale.forLanguageTag("bn-IN")
+                    ) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                }
+
+                if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    onSpeakDoneCallback = null
+                    onSpeakErrorCallback = null
+                    _isSpeaking.value = false
+                    onError?.invoke("ফোনে বাংলা/হিন্দি অফলাইন TTS ভয়েস নেই—অনলাইন ভয়েস প্রিভিউয়ের জন্য ইন্টারনেট ও API Key নিশ্চিত করুন।")
+                    onDone?.invoke()
+                    return@post
+                }
+
+                // Prefer a sweet female voice if available in device TTS voices
+                runCatching {
+                    val voices = tts?.voices
+                    val femaleVoice = voices?.firstOrNull { v ->
+                        v.locale.language == targetLocale.language &&
+                            (v.name.contains("female", true) ||
+                                v.name.contains("-f-", true) ||
+                                v.name.contains("bn-bd-x-ban", true) ||
+                                v.name.contains("hi-in-x-hia", true) ||
+                                v.name.contains("sfg", true))
+                    }
+                    if (femaleVoice != null) tts?.voice = femaleVoice
+                }
+
+                val combinedPitch = (pitch * (activeFilter.pitch / 1.04f)).coerceIn(0.85f, 1.48f)
+                tts?.setPitch(combinedPitch)
+                tts?.setSpeechRate(speed.coerceIn(0.75f, 1.35f))
+
+                val params = Bundle().apply {
+                    val stream = if (_isEarpieceActive.value) {
+                        AudioManager.STREAM_VOICE_CALL
+                    } else {
+                        AudioManager.STREAM_MUSIC
+                    }
+                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, stream)
+                }
+
+                _isSpeaking.value = true
+                val speakResult = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+                if (speakResult == TextToSpeech.ERROR) {
+                    onSpeakDoneCallback = null
+                    onSpeakErrorCallback = null
+                    _isSpeaking.value = false
+                    onError?.invoke("ভয়েস প্লে করতে সমস্যা হয়েছে।")
+                    onDone?.invoke()
+                }
+            }
+        }
     }
 
     fun playPcm24k(
         pcmBytes: ByteArray,
         volume: Float = 0.9f,
+        speed: Float = 1.0f,
+        filter: MiraVoiceFilter = activeFilter,
         onDone: (() -> Unit)? = null
     ) {
         if (pcmBytes.isEmpty()) {
@@ -249,6 +315,11 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
         pcmJob = audioScope.launch {
             runCatching {
                 val sampleRate = 24000
+                filterProcessor.setFilter(filter)
+                filterProcessor.resetState()
+                val processedPcm = filterProcessor.processPcm16Copy(pcmBytes)
+                val totalFrames = (processedPcm.size / 2).coerceAtLeast(1)
+
                 val minBuf = AudioTrack.getMinBufferSize(
                     sampleRate,
                     AudioFormat.CHANNEL_OUT_MONO,
@@ -275,24 +346,51 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
 
+                val trackBufferBytes = maxOf(minBuf * 3, 32768)
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(format)
-                    .setBufferSizeInBytes(maxOf(minBuf * 3, 32768))
+                    .setBufferSizeInBytes(trackBufferBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
                 pcmTrack = track
                 track.setVolume(volume.coerceIn(0.2f, 1.0f))
+
+                val effectiveSpeed = speed.coerceIn(0.8f, 1.28f)
+                runCatching {
+                    val pp = PlaybackParams()
+                        .setPitch(filter.pitch.coerceIn(0.85f, 1.30f))
+                        .setSpeed(effectiveSpeed)
+                    track.playbackParams = pp
+                }
+
                 track.play()
 
                 var offset = 0
-                val step = 8192
-                while (offset < pcmBytes.size && _isSpeaking.value) {
-                    val count = minOf(step, pcmBytes.size - offset)
-                    val written = track.write(pcmBytes, offset, count)
+                val step = 4096
+                while (offset < processedPcm.size && _isSpeaking.value && isActive) {
+                    val count = minOf(step, processedPcm.size - offset)
+                    val written = track.write(processedPcm, offset, count)
                     if (written <= 0) break
                     offset += written
                 }
+
+                // Wait for the entire audio buffer to drain through the speaker before stopping/releasing!
+                val expectedDurationMs = ((totalFrames.toDouble() / sampleRate) * 1000.0 / effectiveSpeed).toLong()
+                val startDrainAt = System.currentTimeMillis()
+                val maxDrainWaitMs = expectedDurationMs + 1400L
+                while (_isSpeaking.value && isActive) {
+                    val playedFrames = runCatching { track.playbackHeadPosition }.getOrDefault(totalFrames)
+                    val elapsed = System.currentTimeMillis() - startDrainAt
+                    if (playedFrames >= totalFrames - 240 || elapsed >= maxDrainWaitMs) {
+                        break
+                    }
+                    delay(45L)
+                }
+                if (_isSpeaking.value && isActive) {
+                    delay(120L)
+                }
+
                 runCatching {
                     track.stop()
                     track.release()
@@ -306,6 +404,9 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
 
     fun stopSpeaking() {
         onSpeakDoneCallback = null
+        onSpeakErrorCallback = null
+        ttsJob?.cancel()
+        ttsJob = null
         pcmJob?.cancel()
         pcmJob = null
         runCatching {
