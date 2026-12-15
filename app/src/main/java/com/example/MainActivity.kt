@@ -276,6 +276,7 @@ class MainActivity : ComponentActivity() {
                                 onSendLiveCameraFrame = viewModel::pushLiveCameraFrameIfReady,
                                 onImportGlbUri = viewModel::importGlbUri,
                                 onSelectOrbOnly = viewModel::selectOrbOnlyMode,
+                                onSetAvatarFraming = viewModel::setAvatarFraming,
                                 onStopAutomation = viewModel::stopAutomationTask,
                                 onDismissBanner = viewModel::clearBanner,
                                 onNavigateToModes = {

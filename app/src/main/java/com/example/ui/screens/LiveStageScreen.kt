@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CallEnd
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
@@ -135,6 +137,7 @@ fun LiveStageScreen(
     onSendLiveCameraFrame: () -> Unit,
     onImportGlbUri: (Uri) -> Unit,
     onSelectOrbOnly: () -> Unit,
+    onSetAvatarFraming: (String) -> Unit,
     onStopAutomation: () -> Unit,
     onDismissBanner: () -> Unit,
     onNavigateToModes: () -> Unit,
@@ -259,6 +262,7 @@ fun LiveStageScreen(
                 glbFile = selectedGlbFile,
                 pose = currentPose,
                 expression = currentExpression,
+                framing = config.avatarFraming,
                 isSpeaking = isSpeaking,
                 speechIntensity = speechIntensity,
                 reduceMotion = config.reduceMotion,
@@ -266,16 +270,16 @@ fun LiveStageScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Top & bottom subtle gradient vignette for HUD legibility
+            // Light top & bottom gradient vignette (kept minimal at top so face is never darkened)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to ObsidianNight.copy(alpha = 0.65f),
-                            0.22f to Color.Transparent,
-                            0.68f to Color.Transparent,
-                            1.0f to ObsidianNight.copy(alpha = 0.92f)
+                            0.0f to ObsidianNight.copy(alpha = 0.16f),
+                            0.14f to Color.Transparent,
+                            0.70f to Color.Transparent,
+                            1.0f to ObsidianNight.copy(alpha = 0.90f)
                         )
                     )
             )
@@ -361,6 +365,45 @@ fun LiveStageScreen(
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+            }
+
+            if (!isOrbOnly) {
+                val isHalf = config.avatarFraming == "half"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MidnightSurface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .clickable { onSetAvatarFraming(if (isHalf) "full" else "half") }
+                            .testTag("toggle_framing_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isHalf) Icons.Rounded.AspectRatio else Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = LuminousCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isHalf) {
+                                    if (isHindi) "Half (फुल करें)" else "Half (Full করুন)"
+                                } else {
+                                    if (isHindi) "Full (हाफ करें)" else "Full (Half করুন)"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -725,6 +768,53 @@ fun LiveStageScreen(
                         )
                     }
                 } else {
+                    // Full Body vs Half Body quick framing toggle
+                    val isHalf = config.avatarFraming == "half"
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AssistChip(
+                            onClick = {
+                                onSetAvatarFraming("full")
+                                showStageToolsSheet = false
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.AspectRatio,
+                                    contentDescription = null,
+                                    tint = if (!isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Full Body") },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = if (!isHalf) LuminousCyan.copy(alpha = 0.2f) else ElevatedGlass,
+                                labelColor = if (!isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = BorderStroke(1.dp, if (!isHalf) LuminousCyan else SubtleBorder),
+                            modifier = Modifier.testTag("framing_full_chip")
+                        )
+                        AssistChip(
+                            onClick = {
+                                onSetAvatarFraming("half")
+                                showStageToolsSheet = false
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = if (isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Half Body") },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = if (isHalf) LuminousCyan.copy(alpha = 0.2f) else ElevatedGlass,
+                                labelColor = if (isHalf) LuminousCyan else MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = BorderStroke(1.dp, if (isHalf) LuminousCyan else SubtleBorder),
+                            modifier = Modifier.testTag("framing_half_chip")
+                        )
+                    }
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)

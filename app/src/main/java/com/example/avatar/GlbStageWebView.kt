@@ -33,6 +33,7 @@ fun GlbStageWebView(
     glbFile: File?,
     pose: AvatarPose,
     expression: AvatarExpression,
+    framing: String = "full",
     isSpeaking: Boolean,
     speechIntensity: Float = 0.85f,
     reduceMotion: Boolean = false,
@@ -50,6 +51,16 @@ fun GlbStageWebView(
                 "''"
             }
             webViewRef?.evaluateJavascript("window.loadGlb && window.loadGlb($jsArg);", null)
+        }
+    }
+
+    LaunchedEffect(pageLoaded, framing) {
+        if (pageLoaded) {
+            val safeMode = if (framing == "half") "half" else "full"
+            webViewRef?.evaluateJavascript(
+                "window.setCameraFraming && window.setCameraFraming('$safeMode');",
+                null
+            )
         }
     }
 

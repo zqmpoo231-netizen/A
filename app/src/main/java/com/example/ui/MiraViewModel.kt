@@ -301,12 +301,18 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             _currentPose.value = AvatarPose.IDLE
             return
         }
-        _glbStatus.value = when (status) {
-            "glb_ready" -> "3D GLB Active"
-            "orb_mode" -> "Aurora Orb Active"
-            "loading" -> "Loading 3D..."
-            "error" -> "3D Error: $message"
-            else -> message
+        when (status) {
+            "glb_ready" -> {
+                _glbStatus.value = "3D GLB Active"
+            }
+            "glb_ready_untextured" -> {
+                _glbStatus.value = "3D GLB (No Texture)"
+                _statusBanner.value = "এই .glb ফাইলটির ভেতরেই গায়ের রঙ বা টেক্সচার নেই (তাই ধূসর দেখাচ্ছে)। আসল রঙিন মডেলের জন্য Avaturn.me বা Sketchfab থেকে Textured .glb দিন।"
+            }
+            "orb_mode" -> _glbStatus.value = "Aurora Orb Active"
+            "loading" -> _glbStatus.value = "Loading 3D..."
+            "error" -> _glbStatus.value = "3D Error: $message"
+            else -> _glbStatus.value = message
         }
     }
 
@@ -738,6 +744,15 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             repo.selectCharacter("orb_only")
             _glbStatus.value = "Aurora Orb Active"
         }
+    }
+
+    fun toggleAvatarFraming() {
+        val next = if (config.value.avatarFraming == "half") "full" else "half"
+        viewModelScope.launch { repo.setAvatarFraming(next) }
+    }
+
+    fun setAvatarFraming(framing: String) {
+        viewModelScope.launch { repo.setAvatarFraming(framing) }
     }
 
     fun selectCharacter(character: CharacterModelInfo) {

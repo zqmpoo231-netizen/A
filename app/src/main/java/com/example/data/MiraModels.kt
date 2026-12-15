@@ -185,7 +185,8 @@ data class MiraConfig(
     val onboardingCompleted: Boolean = false,
     val selectedModel: String = "auto",
     val resolvedChatModel: String = "",
-    val resolvedLiveModel: String = ""
+    val resolvedLiveModel: String = "",
+    val avatarFraming: String = "full"
 ) {
     val isOrbOnlyMode: Boolean
         get() = selectedCharacterId == "orb_only" ||

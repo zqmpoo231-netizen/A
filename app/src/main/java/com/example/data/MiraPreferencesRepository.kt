@@ -55,6 +55,7 @@ class MiraPreferencesRepository(private val context: Context) {
         val SELECTED_MODEL = stringPreferencesKey("selected_model")
         val RESOLVED_CHAT_MODEL = stringPreferencesKey("resolved_chat_model")
         val RESOLVED_LIVE_MODEL = stringPreferencesKey("resolved_live_model")
+        val AVATAR_FRAMING = stringPreferencesKey("avatar_framing")
     }
 
     val glbDirectory: File
@@ -99,7 +100,8 @@ class MiraPreferencesRepository(private val context: Context) {
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             selectedModel = prefs[Keys.SELECTED_MODEL] ?: "auto",
             resolvedChatModel = prefs[Keys.RESOLVED_CHAT_MODEL] ?: "",
-            resolvedLiveModel = prefs[Keys.RESOLVED_LIVE_MODEL] ?: ""
+            resolvedLiveModel = prefs[Keys.RESOLVED_LIVE_MODEL] ?: "",
+            avatarFraming = prefs[Keys.AVATAR_FRAMING] ?: "full"
         )
     }
 
@@ -208,6 +210,13 @@ class MiraPreferencesRepository(private val context: Context) {
     suspend fun selectCharacter(characterId: String) {
         context.miraDataStore.edit {
             it[Keys.SELECTED_CHARACTER_ID] = characterId
+        }
+    }
+
+    suspend fun setAvatarFraming(framing: String) {
+        val valid = if (framing == "half") "half" else "full"
+        context.miraDataStore.edit {
+            it[Keys.AVATAR_FRAMING] = valid
         }
     }
 
