@@ -268,7 +268,7 @@ fun ModesScreen(
                             label = { Text("৩. সম্পূর্ণ ডেসক্রিপশন / প্রম্পট") },
                             placeholder = { Text("মিরা কীভাবে কথা বলবে, কেমন আচরণ করবে বিস্তারিত লিখুন...") },
                             minLines = 5,
-                            maxLines = 10,
+                            maxLines = 18,
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = LuminousCyan,

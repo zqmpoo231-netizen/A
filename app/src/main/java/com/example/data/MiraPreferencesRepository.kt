@@ -86,7 +86,9 @@ class MiraPreferencesRepository(private val context: Context) {
             listenOnOpen = prefs[Keys.LISTEN_ON_OPEN] ?: false,
             gfSystemPrompt = prefs[Keys.GF_PROMPT] ?: SystemPrompts.DEFAULT_GF_PROMPT,
             private18SystemPrompt = prefs[Keys.PRIVATE_18_PROMPT] ?: SystemPrompts.DEFAULT_PRIVATE_18_PROMPT,
-            customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: SystemPrompts.DEFAULT_CUSTOM_SYSTEM_PROMPT,
+            customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT]
+                ?.takeIf { it.isNotBlank() && it.trim() != SystemPrompts.LEGACY_DEFAULT_CUSTOM_SYSTEM_PROMPT.trim() }
+                ?: SystemPrompts.DEFAULT_CUSTOM_SYSTEM_PROMPT,
             customUserName = prefs[Keys.CUSTOM_USER_NAME] ?: "",
             customRelationship = prefs[Keys.CUSTOM_RELATIONSHIP] ?: "",
             customDescription = prefs[Keys.CUSTOM_DESCRIPTION] ?: "",
