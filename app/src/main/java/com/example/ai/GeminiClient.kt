@@ -23,7 +23,6 @@ data class GeminiChatResult(
     val cleanReply: String,
     val pose: AvatarPose?,
     val expression: AvatarExpression?,
-    val lookPrompt: String? = null,
     val rememberFacts: List<String>,
     val automationGoal: String?,
     val searchSources: List<String>,
@@ -226,20 +225,19 @@ class GeminiClient {
             if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
 
             val discovered = discoverModels(key).getOrNull()
-            val modelId = listOf(
-                preferredModel.takeIf { it.isNotBlank() && it != "auto" },
-                discovered?.chatModels?.firstOrNull(),
-                "gemini-2.5-flash",
-                "gemini-2.0-flash"
-            ).firstNotNullOf { it }
+            val candidates = buildList {
+                preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
+                discovered?.chatModels?.take(4)?.let { addAll(it) }
+                addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
+            }.distinct()
 
             val promptText = buildString {
                 appendLine("USER GOAL: $goal")
                 appendLine("CURRENT PACKAGE: $currentPackage")
-                appendLine("INSTALLED APPS SAMPLE: $installedAppsHint")
+                appendLine("INSTALLED APPS: $installedAppsHint")
                 if (stepHistory.isNotEmpty()) {
                     appendLine("RECENT STEPS:")
-                    stepHistory.takeLast(12).forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
+                    stepHistory.takeLast(25).forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
                 }
                 appendLine("CURRENT INTERACTIVE UI NODES:")
                 appendLine(uiDump.ifBlank { "(No accessible nodes detected; rely on screenshot or system navigation)" })
@@ -269,39 +267,49 @@ class GeminiClient {
                     }
                 ))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.2)
-                    put("maxOutputTokens", 450)
+                    put("temperature", 0.15)
+                    put("maxOutputTokens", 2048)
                     put("responseMimeType", "application/json")
                 })
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
-            val request = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
+            var lastErr: Throwable? = null
+            for (modelId in candidates) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    error(extractErrorMessage(rawBody) ?: "Automation Gemini Error (${response.code})")
+                val attempt = runCatching {
+                    client.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            error(extractErrorMessage(rawBody) ?: "Automation Gemini Error (${response.code})")
+                        }
+                        val text = extractTextFromCandidate(rawBody)
+                        val startIdx = text.indexOf('{')
+                        val endIdx = text.lastIndexOf('}')
+                        val cleanJson = if (startIdx >= 0 && endIdx > startIdx) {
+                            text.substring(startIdx, endIdx + 1)
+                        } else {
+                            text.trim()
+                        }
+                        val obj = JSONObject(cleanJson)
+                        DeviceActionPlan(
+                            action = obj.optString("action", "wait"),
+                            targetNodeIndex = obj.optInt("targetNodeIndex", -1),
+                            x = obj.optInt("x", -1),
+                            y = obj.optInt("y", -1),
+                            text = obj.optString("text", ""),
+                            narration = obj.optString("narration", "কাজ চলছে...")
+                        )
+                    }
                 }
-                val text = extractTextFromCandidate(rawBody)
-                val cleanJson = text.trim()
-                    .removePrefix("```json")
-                    .removePrefix("```")
-                    .removeSuffix("```")
-                    .trim()
-                val obj = JSONObject(cleanJson)
-                DeviceActionPlan(
-                    action = obj.optString("action", "wait"),
-                    targetNodeIndex = obj.optInt("targetNodeIndex", -1),
-                    x = obj.optInt("x", -1),
-                    y = obj.optInt("y", -1),
-                    text = obj.optString("text", ""),
-                    narration = obj.optString("narration", "Working on your task...")
-                )
+                if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
+                lastErr = attempt.exceptionOrNull()
             }
+            throw lastErr ?: IllegalStateException("ফোনের কাজের পরের ধাপ পাওয়া যায়নি।")
         }
     }
 
@@ -454,13 +462,11 @@ class GeminiClient {
 
         val poseRegex = Regex("\\[POSE:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
         val exprRegex = Regex("\\[EXPR:([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
-        val lookRegex = Regex("\\[CHANGE_LOOK:([^\\]]+)]", RegexOption.IGNORE_CASE)
         val rememberRegex = Regex("\\[REMEMBER:([^\\]]+)]", RegexOption.IGNORE_CASE)
         val autoRegex = Regex("\\[AUTOMATE:([^\\]]+)]", RegexOption.IGNORE_CASE)
 
         val poseMatch = poseRegex.find(rawText)?.groupValues?.getOrNull(1)?.lowercase()
         val exprMatch = exprRegex.find(rawText)?.groupValues?.getOrNull(1)?.lowercase()
-        val lookMatch = lookRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
         val rememberFacts = rememberRegex.findAll(rawText)
             .mapNotNull { it.groupValues.getOrNull(1)?.trim()?.takeIf { f -> f.isNotBlank() } }
             .toList()
@@ -472,7 +478,6 @@ class GeminiClient {
         val cleanText = rawText
             .replace(poseRegex, "")
             .replace(exprRegex, "")
-            .replace(lookRegex, "")
             .replace(rememberRegex, "")
             .replace(autoRegex, "")
             .trim()
@@ -481,7 +486,6 @@ class GeminiClient {
             cleanReply = cleanText.ifBlank { "হুম, বলো!" },
             pose = pose,
             expression = expr,
-            lookPrompt = lookMatch?.takeIf { it.isNotBlank() },
             rememberFacts = rememberFacts,
             automationGoal = autoMatch?.takeIf { it.isNotBlank() },
             searchSources = sources.distinct().take(4),
@@ -574,91 +578,6 @@ class GeminiClient {
                 lastError = attempt.exceptionOrNull()
             }
             throw lastError ?: IllegalStateException("TTS synthesis failed")
-        }
-    }
-
-    suspend fun generateRealisticLook(
-        apiKey: String,
-        baseBitmap: Bitmap,
-        lookInstruction: String
-    ): Result<ByteArray> = withContext(Dispatchers.IO) {
-        runCatching {
-            val key = apiKey.trim()
-            if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
-
-            val discovered = discoverModels(key).getOrNull()
-            val discoveredImageModels = (discovered?.chatModels.orEmpty() + listOf(
-                "gemini-2.5-flash-image",
-                "gemini-2.5-flash-image-preview",
-                "gemini-2.0-flash-preview-image-generation",
-                "gemini-2.0-flash-exp-image-generation"
-            )).filter {
-                it.contains("image", ignoreCase = true)
-            }.distinct()
-
-            val fullPrompt = "Keep the EXACT same woman's face, facial features, eyes, nose, smile, skin tone, and hair identity from the reference image. " +
-                "Generate an ultra-photorealistic 85mm DSLR studio portrait of her against a clean seamless pitch-dark #0B091A obsidian background with soft subtle rim lighting: $lookInstruction. " +
-                "Real human photography, natural skin texture, zero cartoon, zero anime, zero 3D render."
-
-            var lastErr: Throwable? = null
-            for (modelId in discoveredImageModels) {
-                val payload = JSONObject().apply {
-                    put("contents", JSONArray().put(
-                        JSONObject().apply {
-                            put("role", "user")
-                            put("parts", JSONArray().apply {
-                                put(JSONObject().apply {
-                                    put("inline_data", JSONObject().apply {
-                                        put("mime_type", "image/jpeg")
-                                        put("data", bitmapToBase64(baseBitmap, maxDim = 768))
-                                    })
-                                })
-                                put(JSONObject().put("text", fullPrompt))
-                            })
-                        }
-                    ))
-                    put("generationConfig", JSONObject().apply {
-                        put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
-                    })
-                }
-
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                val attempt = runCatching {
-                    client.newCall(request).execute().use { response ->
-                        val raw = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) {
-                            error(extractErrorMessage(raw) ?: "Image Gen HTTP ${response.code}")
-                        }
-                        val root = JSONObject(raw)
-                        val parts = root.optJSONArray("candidates")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                            ?: error("No generated image parts")
-
-                        var outBytes: ByteArray? = null
-                        for (i in 0 until parts.length()) {
-                            val inlineData = parts.optJSONObject(i)?.optJSONObject("inlineData")
-                                ?: parts.optJSONObject(i)?.optJSONObject("inline_data")
-                                ?: continue
-                            val dataB64 = inlineData.optString("data", "")
-                            if (dataB64.isNotBlank()) {
-                                outBytes = Base64.decode(dataB64, Base64.DEFAULT)
-                                break
-                            }
-                        }
-                        outBytes ?: error("Model returned text without image")
-                    }
-                }
-                if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
-                lastErr = attempt.exceptionOrNull()
-            }
-            throw lastErr ?: IllegalStateException("Image generation failed")
         }
     }
 

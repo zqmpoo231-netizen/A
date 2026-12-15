@@ -82,7 +82,7 @@ enum class MiraSweetVoice(
 }
 
 enum class MiraOrbStyle(val id: String, val title: String) {
-    CLASSIC("classic", "Classic Violet"),
+    CLASSIC("classic", "Aurora Violet"),
     ROSE_GLOW("rose", "Rose Quartz"),
     CYBER_MINT("mint", "Luminous Cyan");
 
@@ -138,12 +138,11 @@ enum class AvatarExpression(val jsName: String, val label: String) {
     SAD("sad", "Soft")
 }
 
-data class VrmCharacterInfo(
+data class CharacterModelInfo(
     val id: String,
     val displayName: String,
     val fileName: String,
-    val isBuiltIn: Boolean = false,
-    val isRealistic: Boolean = false
+    val isBuiltIn: Boolean = false
 )
 
 data class ChatMessage(
@@ -173,10 +172,8 @@ data class MiraConfig(
     val customRelationship: String = "",
     val customDescription: String = "",
     val isAge18Confirmed: Boolean = false,
-    val selectedCharacterId: String = "realistic_lia",
-    val activeRealisticImagePath: String = "",
-    val customPhotoPath: String = "",
-    val importedCharacters: List<VrmCharacterInfo> = emptyList(),
+    val selectedCharacterId: String = "orb_only",
+    val importedCharacters: List<CharacterModelInfo> = emptyList(),
     val enableLiveSearch: Boolean = true,
     val enableAutoSpeak: Boolean = true,
     val isEarpieceMode: Boolean = false,
@@ -190,47 +187,18 @@ data class MiraConfig(
     val resolvedChatModel: String = "",
     val resolvedLiveModel: String = ""
 ) {
-    val isRealisticMode: Boolean
-        get() = selectedCharacterId.startsWith("realistic_")
+    val isOrbOnlyMode: Boolean
+        get() = selectedCharacterId == "orb_only" ||
+            importedCharacters.none { it.id == selectedCharacterId }
 
-    val allCharacters: List<VrmCharacterInfo>
+    val allCharacters: List<CharacterModelInfo>
         get() = buildList {
             add(
-                VrmCharacterInfo(
-                    id = "realistic_lia",
-                    displayName = "Mira Realistic (LIA Style)",
+                CharacterModelInfo(
+                    id = "orb_only",
+                    displayName = "Aurora Orb (No 3D Model)",
                     fileName = "",
-                    isBuiltIn = true,
-                    isRealistic = true
-                )
-            )
-            add(
-                VrmCharacterInfo(
-                    id = "realistic_saree",
-                    displayName = "Mira Saree Edition (Real)",
-                    fileName = "",
-                    isBuiltIn = true,
-                    isRealistic = true
-                )
-            )
-            if (customPhotoPath.isNotBlank()) {
-                add(
-                    VrmCharacterInfo(
-                        id = "realistic_custom",
-                        displayName = "My Uploaded Portrait",
-                        fileName = customPhotoPath,
-                        isBuiltIn = true,
-                        isRealistic = true
-                    )
-                )
-            }
-            add(
-                VrmCharacterInfo(
-                    id = "builtin_mira",
-                    displayName = "Mira 3D (Anime)",
-                    fileName = "",
-                    isBuiltIn = true,
-                    isRealistic = false
+                    isBuiltIn = true
                 )
             )
             addAll(importedCharacters)
@@ -274,30 +242,51 @@ object PoseIntentParser {
     }
 }
 
-object LookIntentParser {
-    private val resetKeywords = listOf("আগের মতো", "আসল রূপ", "রিসেট লুক", "reset look", "पहले जैसी")
-    private val outfitOrPoseTriggers = listOf(
-        "শাড়ি", "শাড়ি", "সাড়ি", "साड़ी", "saree", "sari",
-        "গাউন", "লেহেঙ্গা", "लहंगा", "সালোয়ার", "सूट", "কুর্তি", "कुर्ती",
-        "পাঞ্জাবি", "হুডি", "জিন্স", "টি-শার্ট", "টপ", "ড্রেস", "পোশাক", "জামা",
-        "কাপড়", "कपड़े", "dress", "outfit", "wear", "পরা", "পরো", "पहनो", "पहन",
-        "চশমা", "चश्मा", "glasses", "হিজাব", "বোরকা",
-        "শুয়ে থাক", "শুয়ে থাক", "বসে থাক", "দৌড়া", "হাঁট"
+object AutomationIntentParser {
+    private val actionVerbs = listOf(
+        "খোলো", "খোল", "ওপেন", "চালু কর", "চালাও", "ক্লিয়ার কর", "পরিষ্কার কর",
+        "সাফ কর", "মুছে দাও", "ক্যাশ", "সেটিংস", "সার্চ কর", "খোঁজো", "দেখাও",
+        "অন কর", "অফ কর", "বন্ধ কর", "পাঠাও", "মেসেজ কর",
+        "खोलो", "चलाओ", "चालू करो", "साफ करो", "क्लियर करो", "कैश", "सर्च करो",
+        "ऑन करो", "बंद करो", "दिखाओ",
+        "open ", "launch ", "clear cache", "turn on ", "turn off "
     )
 
-    fun isResetLook(raw: String): Boolean {
-        val text = raw.trim().lowercase()
-        return resetKeywords.any { text.contains(it) }
-    }
+    private val appTargets = listOf(
+        "ইউটিউব", "यूट्यूब", "youtube",
+        "ফেসবুক", "फेसबुक", "facebook",
+        "হোয়াটসঅ্যাপ", "व्हाट्सएप", "whatsapp",
+        "ক্রোম", "क्रोम", "chrome",
+        "প্লে স্টোর", "प्ले स्टोर", "play store",
+        "সেটিংস", "सेटिंग्स", "settings",
+        "ইনস্টাগ্রাম", "इंस्टाग्राम", "instagram",
+        "টেলিগ্রাম", "टेलीग्राम", "telegram",
+        "জিমেইল", "जीमेल", "gmail",
+        "ক্যামেরা", "कैमरा", "camera",
+        "গ্যালারি", "गैलरी", "gallery",
+        "ওয়াইফাই", "वाईफाई", "wifi", "wi-fi",
+        "ব্লুটুথ", "ब्लूटूथ", "bluetooth",
+        "অ্যাপ", "ऐप", "app", "ফোন", "फोन"
+    )
 
-    fun detectLookChangeRequest(raw: String): String? {
+    private val conversationalExclude = listOf(
+        "কথা বলো", "চুপ কর", "থামো", "হ্যালো", "কেমন আছো", "গান গাও", "গল্প বলো",
+        "नाचो", "बोलो", "चुप हो जाओ", "रुको"
+    )
+
+    fun detectAutomationGoal(raw: String): String? {
         val text = raw.trim()
         val lower = text.lowercase()
-        if (lower.isBlank()) return null
-        if (!outfitOrPoseTriggers.any { lower.contains(it) }) return null
-        // Exclude pure non-visual commands
-        if (lower.contains("থামো") || lower.contains("रुको")) return null
-        return text
+        if (lower.length < 4) return null
+        if (conversationalExclude.any { lower == it }) return null
+
+        val hasAction = actionVerbs.any { lower.contains(it) }
+        val hasAppTarget = appTargets.any { lower.contains(it) }
+
+        return when {
+            lower.contains("ক্যাশ") || lower.contains("कैश") || lower.contains("cache") -> text
+            hasAction && hasAppTarget -> text
+            else -> null
+        }
     }
 }
-

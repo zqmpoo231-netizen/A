@@ -14,9 +14,9 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
+import com.example.data.AutomationIntentParser
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
-import com.example.data.LookIntentParser
 import com.example.data.MiraLanguage
 import com.example.data.PoseIntentParser
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +56,6 @@ interface LiveCallCallbacks {
     fun onUserTranscript(text: String)
     fun onMiraTranscript(text: String)
     fun onPoseCommand(pose: AvatarPose, expression: AvatarExpression?)
-    fun onChangeLookCommand(lookPrompt: String)
     fun onPhoneTaskCommand(goal: String)
     fun onSaveMemoryCommand(fact: String)
     fun onFallbackRequired(reason: String)
@@ -320,20 +319,6 @@ class GeminiLiveCallClient(
                 })
             })
             put(JSONObject().apply {
-                put("name", "change_character_look")
-                put("description", "Change the realistic companion's outfit, saree, dress, hairstyle, accessories, or scene pose on screen.")
-                put("parameters", JSONObject().apply {
-                    put("type", "OBJECT")
-                    put("properties", JSONObject().apply {
-                        put("look_description", JSONObject().apply {
-                            put("type", "STRING")
-                            put("description", "Clear English visual description, e.g. 'wearing an elegant royal blue silk saree with silver jewelry', or 'reset' to restore default look.")
-                        })
-                    })
-                    put("required", JSONArray().put("look_description"))
-                })
-            })
-            put(JSONObject().apply {
                 put("name", "run_phone_task")
                 put("description", "Perform an Android phone automation task requested by the user.")
                 put("parameters", JSONObject().apply {
@@ -417,9 +402,6 @@ class GeminiLiveCallClient(
                 extractTagPose(fullOut)?.let { (p, e) ->
                     callbacks.onPoseCommand(p, e)
                 }
-                extractTagLook(fullOut)?.let { lookDesc ->
-                    callbacks.onChangeLookCommand(lookDesc)
-                }
                 _liveCaption.value = fullOut.replace(Regex("\\[[A-Z_]+:[^\\]]+]", RegexOption.IGNORE_CASE), "").trim()
             }
 
@@ -499,12 +481,8 @@ class GeminiLiveCallClient(
         PoseIntentParser.detectPoseFromText(clean)?.let { (p, e) ->
             callbacks.onPoseCommand(p, e)
         }
-        if (LookIntentParser.isResetLook(clean)) {
-            callbacks.onChangeLookCommand("reset")
-        } else {
-            LookIntentParser.detectLookChangeRequest(clean)?.let { lookReq ->
-                callbacks.onChangeLookCommand(lookReq)
-            }
+        AutomationIntentParser.detectAutomationGoal(clean)?.let { goal ->
+            callbacks.onPhoneTaskCommand(goal)
         }
         val ws = webSocket ?: return
         if (clean.isBlank() || !setupCompleted || isEndedByUser) return
@@ -538,8 +516,8 @@ class GeminiLiveCallClient(
         return pose to expr
     }
 
-    private fun extractTagLook(text: String): String? {
-        return Regex("\\[CHANGE_LOOK:([^\\]]+)]", RegexOption.IGNORE_CASE)
+    private fun extractTagAutomate(text: String): String? {
+        return Regex("\\[AUTOMATE:([^\\]]+)]", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
@@ -563,12 +541,6 @@ class GeminiLiveCallClient(
                     }
                     callbacks.onPoseCommand(pose, expr)
                     "Pose set to ${pose.jsName}"
-                }
-
-                "change_character_look" -> {
-                    val desc = args.optString("look_description", "").trim()
-                    if (desc.isNotBlank()) callbacks.onChangeLookCommand(desc)
-                    "Updating visual look to: $desc"
                 }
 
                 "run_phone_task" -> {
@@ -607,12 +579,8 @@ class GeminiLiveCallClient(
             PoseIntentParser.detectPoseFromText(text)?.let { (p, e) ->
                 callbacks.onPoseCommand(p, e)
             }
-            if (LookIntentParser.isResetLook(text)) {
-                callbacks.onChangeLookCommand("reset")
-            } else {
-                LookIntentParser.detectLookChangeRequest(text)?.let { lookReq ->
-                    callbacks.onChangeLookCommand(lookReq)
-                }
+            AutomationIntentParser.detectAutomationGoal(text)?.let { goal ->
+                callbacks.onPhoneTaskCommand(goal)
             }
             callbacks.onUserTranscript(text)
         }
@@ -622,6 +590,9 @@ class GeminiLiveCallClient(
         val raw = miraTranscriptBuffer.toString().trim()
         if (raw.isNotBlank()) {
             miraTranscriptBuffer.clear()
+            extractTagAutomate(raw)?.let { goal ->
+                callbacks.onPhoneTaskCommand(goal)
+            }
             val clean = raw.replace(Regex("\\[[A-Z_]+:[^\\]]+]", RegexOption.IGNORE_CASE), "").trim()
             if (clean.isNotBlank()) {
                 callbacks.onMiraTranscript(clean)

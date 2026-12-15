@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0B091A;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+<script type="module">
+  import * as THREE from 'https://appassets.androidplatform.net/vendor/three.module.min.js';
+  import { OrbitControls } from 'https://appassets.androidplatform.net/vendor/jsm/controls/OrbitControls.js';
+  import { GLTFLoader } from 'https://appassets.androidplatform.net/vendor/jsm/loaders/GLTFLoader.js';
+
+  function notifyAndroid(status, message) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.onGlbStatus === 'function') {
+      window.AndroidBridge.onGlbStatus(status, message || '');
+    }
+  }
+
+  try {
+    const getDims = () => {
+      const w = Math.max(window.innerWidth || document.documentElement.clientWidth || 360, 1);
+      const h = Math.max(window.innerHeight || document.documentElement.clientHeight || 640, 1);
+      return { w, h };
+    };
+
+    const initDims = getDims();
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0B091A);
+
+    const camera = new THREE.PerspectiveCamera(32, initDims.w / initDims.h, 0.1, 45);
+    camera.position.set(0, 1.12, 2.75);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance'
+    });
+    renderer.setClearColor(0x0B091A, 1);
+    renderer.setSize(initDims.w, initDims.h);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.88, 0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.enablePan = false;
+    controls.minDistance = 1.1;
+    controls.maxDistance = 4.6;
+    controls.maxPolarAngle = Math.PI * 0.65;
+    controls.minPolarAngle = Math.PI * 0.18;
+    controls.update();
+
+    window.forceResize = () => {
+      const { w, h } = getDims();
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', window.forceResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => window.forceResize()).observe(document.body);
+    }
+
+    // 3-point PBR studio lighting for lifelike realistic skin, hair, eyes, and clothes
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
+    scene.add(ambientLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xfff5ed, 0x261d40, 0.85);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff6ee, 1.65);
+    keyLight.position.set(1.4, 2.4, 2.6);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xd9e8ff, 0.75);
+    fillLight.position.set(-1.8, 1.5, 1.6);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xb88cff, 0.65);
+    rimLight.position.set(0, 2.1, -2.4);
+    scene.add(rimLight);
+
+    // Subtle futuristic ground stage rings
+    const ringGeo = new THREE.RingGeometry(0.45, 0.485, 64);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x9b6bff, side: THREE.DoubleSide, transparent: true, opacity: 0.65 });
+    const stageRing = new THREE.Mesh(ringGeo, ringMat);
+    stageRing.rotation.x = -Math.PI / 2;
+    stageRing.position.y = 0.005;
+    scene.add(stageRing);
+
+    const outerRingGeo = new THREE.RingGeometry(0.55, 0.568, 64);
+    const outerRingMat = new THREE.MeshBasicMaterial({ color: 0x4ee8ff, side: THREE.DoubleSide, transparent: true, opacity: 0.35 });
+    const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = 0.004;
+    scene.add(outerRing);
+
+    // State
+    let currentScene = null;
+    let modelWrapper = null;
+    let boneMap = {};
+    let morphMeshes = [];
+    let mixer = null;
+    let animationClips = [];
+    let activeClipAction = null;
+    let armRestDownDelta = 0.25; // auto-calibrated on load
+    let currentPose = 'idle';
+    let currentExpression = 'neutral';
+    let isTalking = false;
+    let talkIntensity = 0.7;
+    let reduceMotion = false;
+    let blinkTimer = 0;
+    let nextBlink = 2.8;
+    let spinAccum = 0;
+    const clock = new THREE.Clock();
+
+    const tempEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+    const tempQuat = new THREE.Quaternion();
+    const targetQuat = new THREE.Quaternion();
+
+    function disposeCurrentModel() {
+      if (mixer) {
+        mixer.stopAllAction();
+        mixer = null;
+      }
+      animationClips = [];
+      activeClipAction = null;
+      boneMap = {};
+      morphMeshes = [];
+      if (modelWrapper) {
+        scene.remove(modelWrapper);
+        modelWrapper.traverse((obj) => {
+          if (obj.geometry) obj.geometry.dispose();
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach((m) => {
+              if (m.map) m.map.dispose();
+              if (m.normalMap) m.normalMap.dispose();
+              if (m.roughnessMap) m.roughnessMap.dispose();
+              if (m.metalnessMap) m.metalnessMap.dispose();
+              m.dispose();
+            });
+          }
+        });
+        modelWrapper = null;
+      }
+      currentScene = null;
+    }
+
+    function normalizeBoneName(name) {
+      return (name || '').toLowerCase()
+        .replace(/^mixamorig[:_]?/, '')
+        .replace(/^def[-_]?/, '')
+        .replace(/^bip001\s*/, '')
+        .replace(/[^a-z0-9]/g, '');
+    }
+
+    function findBone(candidates) {
+      for (const c of candidates) {
+        if (boneMap[c]) return boneMap[c];
+      }
+      return null;
+    }
+
+    function buildHumanoidRig(root) {
+      boneMap = {};
+      const allBones = [];
+      root.traverse((obj) => {
+        if (obj.isBone) {
+          allBones.push(obj);
+          obj.userData.restQ = obj.quaternion.clone();
+          const key = normalizeBoneName(obj.name);
+          if (!boneMap[key]) boneMap[key] = obj;
+        }
+        if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+          morphMeshes.push(obj);
+        }
+      });
+
+      const rig = {
+        hasBones: allBones.length > 0,
+        hips: findBone(['hips', 'pelvis', 'roothips', 'hipsctrl']),
+        spine: findBone(['spine2', 'spine1', 'chest', 'spine', 'upperchest']),
+        neck: findBone(['neck']),
+        head: findBone(['head']),
+        jaw: findBone(['jaw']),
+        lUpperArm: findBone(['leftarm', 'leftupperarm', 'upperarml', 'lupperarm', 'larm']),
+        lLowerArm: findBone(['leftforearm', 'leftlowerarm', 'lowerarml', 'forearml', 'llowerarm', 'lforearm']),
+        rUpperArm: findBone(['rightarm', 'rightupperarm', 'upperarmr', 'rupperarm', 'rarm']),
+        rLowerArm: findBone(['rightforearm', 'rightlowerarm', 'lowerarmr', 'forearmr', 'rlowerarm', 'rforearm']),
+        lUpperLeg: findBone(['leftupleg', 'leftthigh', 'leftupperleg', 'thighl', 'lupleg', 'lthigh']),
+        lLowerLeg: findBone(['leftleg', 'leftshin', 'leftlowerleg', 'calfl', 'shinl', 'lleg']),
+        rUpperLeg: findBone(['rightupleg', 'rightthigh', 'rightupperleg', 'thighr', 'rupleg', 'rthigh']),
+        rLowerLeg: findBone(['rightleg', 'rightshin', 'rightlowerleg', 'calfr', 'shinr', 'rleg'])
+      };
+
+      // Auto-calibrate rest arm pose: if character is exported in T-pose (horizontal arm),
+      // compute how much Z rotation brings arms cleanly down beside torso!
+      armRestDownDelta = 0.08;
+      if (rig.lUpperArm && rig.lLowerArm) {
+        root.updateMatrixWorld(true);
+        const pArm = new THREE.Vector3();
+        const pFore = new THREE.Vector3();
+        rig.lUpperArm.getWorldPosition(pArm);
+        rig.lLowerArm.getWorldPosition(pFore);
+        const dx = Math.abs(pFore.x - pArm.x);
+        const dy = pFore.y - pArm.y; // negative if already hanging down
+        if (dy > -dx * 0.45) {
+          // Exported in T-pose or wide A-pose -> fold down ~62 deg!
+          armRestDownDelta = 1.08;
+        } else if (dy > -dx * 1.15) {
+          // Exported in ~45 deg A-pose -> gentle drop ~24 deg
+          armRestDownDelta = 0.42;
+        } else {
+          // Arms already relaxed down at sides
+          armRestDownDelta = 0.06;
+        }
+      }
+      return rig;
+    }
+
+    let humanoid = null;
+
+    function matchEmbeddedClip(poseName) {
+      if (!animationClips || animationClips.length === 0) return null;
+      const p = poseName.toLowerCase();
+      const keywords = {
+        idle: ['idle', 'stand', 'breath'],
+        talk: ['talk', 'speak', 'idle'],
+        stand: ['stand', 'idle'],
+        sit: ['sit', 'chair'],
+        walk: ['walk'],
+        run: ['run', 'sprint', 'jog'],
+        dance: ['dance', 'groove', 'hiphop', 'salsa'],
+        wave: ['wave', 'greet', 'hello'],
+        jump: ['jump', 'hop'],
+        clap: ['clap', 'applause']
+      }[p] || [p];
+
+      for (const kw of keywords) {
+        const found = animationClips.find((c) => c.name.toLowerCase().includes(kw));
+        if (found) return found;
+      }
+      return null;
+    }
+
+    function applyPoseClipIfAvailable(poseName) {
+      if (!mixer) return false;
+      const clip = matchEmbeddedClip(poseName);
+      if (!clip) {
+        if (activeClipAction) {
+          activeClipAction.fadeOut(0.25);
+          activeClipAction = null;
+        }
+        return false;
+      }
+      const nextAction = mixer.clipAction(clip);
+      if (activeClipAction === nextAction) return true;
+      nextAction.reset().fadeIn(0.25).play();
+      if (activeClipAction) activeClipAction.crossFadeTo(nextAction, 0.25, true);
+      activeClipAction = nextAction;
+      return true;
+    }
+
+    const loader = new GLTFLoader();
+
+    window.loadGlb = function(glbUrl) {
+      if (!glbUrl) {
+        disposeCurrentModel();
+        notifyAndroid('empty', 'No GLB selected');
+        return;
+      }
+
+      notifyAndroid('loading', 'Loading 3D GLB character...');
+      loader.load(
+        glbUrl,
+        (gltf) => {
+          disposeCurrentModel();
+
+          const root = gltf.scene || gltf.scenes[0];
+          if (!root) {
+            notifyAndroid('error', 'Invalid GLB scene');
+            return;
+          }
+
+          root.traverse((obj) => {
+            obj.frustumCulled = false;
+          });
+
+          const wrapper = new THREE.Group();
+          wrapper.add(root);
+          wrapper.updateMatrixWorld(true);
+
+          const box = new THREE.Box3().setFromObject(root);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          const modelHeight = Math.max(size.y, 0.2);
+          const targetHeight = 1.58;
+          const uniformScale = targetHeight / modelHeight;
+
+          root.scale.setScalar(uniformScale);
+          root.position.set(
+            -center.x * uniformScale,
+            -box.min.y * uniformScale,
+            -center.z * uniformScale
+          );
+
+          modelWrapper = wrapper;
+          currentScene = root;
+          scene.add(wrapper);
+
+          humanoid = buildHumanoidRig(root);
+          animationClips = gltf.animations || [];
+          if (animationClips.length > 0) {
+            mixer = new THREE.AnimationMixer(root);
+            applyPoseClipIfAvailable(currentPose);
+          }
+
+          notifyAndroid('glb_ready', humanoid.hasBones ? 'Realistic 3D Rig Ready' : '3D Model Ready');
+        },
+        undefined,
+        (err) => {
+          console.error(err);
+          notifyAndroid('error', (err && err.message) ? err.message : 'Failed to load GLB');
+        }
+      );
+    };
+
+    window.setPose = function(pose) {
+      const next = (pose || 'idle').toLowerCase();
+      if (next !== currentPose) {
+        currentPose = next;
+        if (currentPose === 'spin') spinAccum = 0;
+        applyPoseClipIfAvailable(currentPose);
+      }
+    };
+
+    window.setExpression = function(expr) {
+      currentExpression = (expr || 'neutral').toLowerCase();
+    };
+
+    window.setTalking = function(talking, intensity) {
+      isTalking = !!talking;
+      if (typeof intensity === 'number') talkIntensity = intensity;
+    };
+
+    window.setReduceMotion = function(rm) {
+      reduceMotion = !!rm;
+    };
+
+    function applyBoneDelta(bone, rx, ry, rz, alpha) {
+      if (!bone || !bone.userData.restQ) return;
+      tempEuler.set(rx, ry, rz, 'XYZ');
+      tempQuat.setFromEuler(tempEuler);
+      targetQuat.copy(bone.userData.restQ).multiply(tempQuat);
+      bone.quaternion.slerp(targetQuat, alpha);
+    }
+
+    function setMorphValue(names, val) {
+      for (const mesh of morphMeshes) {
+        const dict = mesh.morphTargetDictionary;
+        const inf = mesh.morphTargetInfluences;
+        for (const n of names) {
+          const idx = dict[n];
+          if (idx !== undefined) {
+            inf[idx] = val;
+          }
+        }
+      }
+    }
+
+    function applyProceduralHumanoidPose(t, dt, alpha) {
+      if (!humanoid || !humanoid.hasBones) {
+        // Unrigged static GLB fallback subtle motion
+        if (modelWrapper) {
+          if (currentPose === 'spin') {
+            spinAccum += dt * 4.5;
+            modelWrapper.rotation.y = spinAccum;
+            if (spinAccum >= Math.PI * 2) {
+              modelWrapper.rotation.y = 0;
+              currentPose = 'idle';
+              notifyAndroid('pose_reset', 'idle');
+            }
+          } else {
+            modelWrapper.rotation.y += (0 - modelWrapper.rotation.y) * alpha;
+            modelWrapper.position.y += ((currentPose === 'jump' ? Math.abs(Math.sin(t * 5)) * 0.35 : 0) - modelWrapper.position.y) * alpha;
+          }
+        }
+        return;
+      }
+
+      const motion = reduceMotion ? 0.3 : 1.0;
+      const dArm = armRestDownDelta;
+
+      let wrapperY = 0;
+      let wrapperRotX = 0;
+      let hipRx = 0, hipRy = 0, hipRz = 0;
+      let spineRx = Math.sin(t * 2.0) * 0.025 * motion, spineRy = 0, spineRz = 0;
+      let headRx = Math.sin(t * 1.1) * 0.03 * motion, headRy = Math.sin(t * 0.7) * 0.055 * motion, headRz = Math.sin(t * 0.85) * 0.025 * motion;
+
+      let lUpArmRx = 0.04, lUpArmRy = 0, lUpArmRz = -dArm;
+      let lLoArmRx = 0, lLoArmRy = 0.14, lLoArmRz = 0;
+      let rUpArmRx = 0.04, rUpArmRy = 0, rUpArmRz = dArm;
+      let rLoArmRx = 0, rLoArmRy = -0.14, rLoArmRz = 0;
+
+      let lUpLegRx = 0, lLoLegRx = 0;
+      let rUpLegRx = 0, rLoLegRx = 0;
+
+      if (currentPose === 'idle' || currentPose === 'stand') {
+        hipRz = Math.sin(t * 1.0) * 0.025 * motion;
+        hipRy = Math.sin(t * 0.7) * 0.045 * motion;
+        spineRz = -Math.sin(t * 1.0) * 0.02 * motion;
+        lUpArmRz = -dArm + Math.sin(t * 1.4) * 0.03 * motion;
+        rUpArmRz = dArm - Math.sin(t * 1.4) * 0.03 * motion;
+      } else if (currentPose === 'talk') {
+        hipRy = Math.sin(t * 1.5) * 0.05 * motion;
+        lUpArmRx = 0.25 + Math.sin(t * 3.6) * 0.14 * motion;
+        lUpArmRz = -dArm * 0.85;
+        lLoArmRy = 0.65 + Math.sin(t * 4.2) * 0.20 * motion;
+        rUpArmRx = 0.30 + Math.cos(t * 3.2) * 0.16 * motion;
+        rUpArmRz = dArm * 0.85;
+        rLoArmRy = -0.72 - Math.cos(t * 3.9) * 0.22 * motion;
+        headRx = Math.sin(t * 3.1) * 0.06 * motion;
+        headRy = Math.cos(t * 2.0) * 0.09 * motion;
+        headRz = Math.sin(t * 2.5) * 0.05 * motion;
+      } else if (currentPose === 'sit') {
+        wrapperY = -0.42;
+        lUpLegRx = -1.32; rUpLegRx = -1.32;
+        lLoLegRx = 1.35; rLoLegRx = 1.35;
+        spineRx = 0.08;
+        lUpArmRx = 0.28; rUpArmRx = 0.28;
+        lLoArmRy = 0.55; rLoArmRy = -0.55;
+      } else if (currentPose === 'walk') {
+        const w = t * 5.2;
+        wrapperY = Math.abs(Math.sin(w)) * 0.045;
+        hipRy = Math.sin(w) * 0.09;
+        spineRy = -Math.sin(w) * 0.07;
+        lUpLegRx = -Math.sin(w) * 0.55; rUpLegRx = Math.sin(w) * 0.55;
+        lLoLegRx = Math.max(0, -Math.cos(w)) * 0.68; rLoLegRx = Math.max(0, Math.cos(w)) * 0.68;
+        lUpArmRx = Math.sin(w) * 0.42; rUpArmRx = -Math.sin(w) * 0.42;
+      } else if (currentPose === 'run') {
+        const r = t * 8.8;
+        wrapperY = Math.abs(Math.sin(r)) * 0.085;
+        spineRx = 0.20;
+        hipRy = Math.sin(r) * 0.14;
+        lUpLegRx = -Math.sin(r) * 0.90; rUpLegRx = Math.sin(r) * 0.90;
+        lLoLegRx = Math.max(0, -Math.cos(r)) * 1.20; rLoLegRx = Math.max(0, Math.cos(r)) * 1.20;
+        lUpArmRx = Math.sin(r) * 0.80; rUpArmRx = -Math.sin(r) * 0.80;
+        lLoArmRy = 0.95; rLoArmRy = -0.95;
+      } else if (currentPose === 'lie') {
+        wrapperY = 0.22;
+        wrapperRotX = -Math.PI / 2;
+        lUpLegRx = -0.14; rUpLegRx = 0.08;
+        lLoLegRx = 0.25;
+      } else if (currentPose === 'jump') {
+        const j = Math.abs(Math.sin(t * 5.2));
+        wrapperY = j * 0.42;
+        lUpLegRx = -j * 0.42; rUpLegRx = -j * 0.42;
+        lLoLegRx = j * 0.82; rLoLegRx = j * 0.82;
+        lUpArmRz = -dArm * 0.35; rUpArmRz = dArm * 0.35;
+      } else if (currentPose === 'clap') {
+        const c = Math.abs(Math.sin(t * 8.5));
+        lUpArmRx = 0.65; rUpArmRx = 0.65;
+        lUpArmRz = -dArm * 0.72; rUpArmRz = dArm * 0.72;
+        lLoArmRy = 1.05 + c * 0.32; rLoArmRy = -1.05 - c * 0.32;
+        headRx = Math.sin(t * 4.2) * 0.05;
+      } else if (currentPose === 'dance') {
+        const d = t * 6.0;
+        wrapperY = Math.abs(Math.sin(d)) * 0.065;
+        hipRz = Math.sin(d * 0.5) * 0.14;
+        hipRy = Math.sin(d * 0.5) * 0.22;
+        spineRz = -Math.sin(d * 0.5) * 0.12;
+        headRz = Math.sin(d * 0.5) * 0.12;
+        lUpArmRz = -dArm * 0.45 + Math.sin(d) * 0.38;
+        rUpArmRz = dArm * 0.45 - Math.cos(d) * 0.38;
+        lLoArmRy = 0.75 + Math.cos(d) * 0.32;
+        rLoArmRy = -0.75 - Math.sin(d) * 0.32;
+        lUpLegRx = -Math.max(0, Math.sin(d * 0.5)) * 0.28;
+        rUpLegRx = -Math.max(0, -Math.sin(d * 0.5)) * 0.28;
+      } else if (currentPose === 'wave') {
+        rUpArmRz = -0.45;
+        rUpArmRx = 0.25;
+        rLoArmRz = -0.85 + Math.sin(t * 7.5) * 0.32;
+        headRz = -0.10;
+      } else if (currentPose === 'shy') {
+        headRz = 0.14; headRx = 0.12;
+        lUpArmRx = 0.42; rUpArmRx = 0.42;
+        lLoArmRy = 1.15; rLoArmRy = -1.15;
+      } else if (currentPose === 'think') {
+        headRz = -0.14; headRx = -0.06;
+        rUpArmRx = 0.58; rLoArmRy = -1.25; rLoArmRz = 0.38;
+      } else if (currentPose === 'spin') {
+        spinAccum += dt * 4.5;
+        if (modelWrapper) {
+          modelWrapper.rotation.y = spinAccum;
+          if (spinAccum >= Math.PI * 2) {
+            modelWrapper.rotation.y = 0;
+            currentPose = 'idle';
+            notifyAndroid('pose_reset', 'idle');
+          }
+        }
+      }
+
+      if (modelWrapper) {
+        if (currentPose !== 'spin') {
+          modelWrapper.rotation.y += (0 - modelWrapper.rotation.y) * alpha;
+        }
+        modelWrapper.rotation.x += (wrapperRotX - modelWrapper.rotation.x) * alpha;
+        modelWrapper.position.y += (wrapperY - modelWrapper.position.y) * alpha;
+      }
+
+      applyBoneDelta(humanoid.hips, hipRx, hipRy, hipRz, alpha);
+      applyBoneDelta(humanoid.spine, spineRx, spineRy, spineRz, alpha);
+      applyBoneDelta(humanoid.head, headRx, headRy, headRz, alpha);
+      applyBoneDelta(humanoid.lUpperArm, lUpArmRx, lUpArmRy, lUpArmRz, alpha);
+      applyBoneDelta(humanoid.lLowerArm, lLoArmRx, lLoArmRy, lLoArmRz, alpha);
+      applyBoneDelta(humanoid.rUpperArm, rUpArmRx, rUpArmRy, rUpArmRz, alpha);
+      applyBoneDelta(humanoid.rLowerArm, rLoArmRx, rLoArmRy, rLoArmRz, alpha);
+      applyBoneDelta(humanoid.lUpperLeg, lUpLegRx, 0, 0, alpha);
+      applyBoneDelta(humanoid.lLowerLeg, lLoLegRx, 0, 0, alpha);
+      applyBoneDelta(humanoid.rUpperLeg, rUpLegRx, 0, 0, alpha);
+      applyBoneDelta(humanoid.rLowerLeg, rLoLegRx, 0, 0, alpha);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+      const alpha = Math.min(1, dt * 8.5);
+
+      stageRing.rotation.z = t * 0.25;
+      outerRing.rotation.z = -t * 0.18;
+
+      blinkTimer += dt;
+      let blinkVal = 0;
+      if (blinkTimer > nextBlink) {
+        const p = (blinkTimer - nextBlink) / 0.16;
+        if (p < 1) {
+          blinkVal = Math.sin(p * Math.PI);
+        } else {
+          blinkTimer = 0;
+          nextBlink = 2.4 + Math.random() * 3.0;
+        }
+      }
+
+      const talkPulse = isTalking
+        ? (0.35 + 0.65 * Math.abs(Math.sin(t * 14.5) * Math.cos(t * 6.3))) * talkIntensity
+        : 0;
+      const aa = isTalking ? talkPulse * (0.45 + 0.55 * Math.max(0, Math.sin(t * 9.0))) : 0;
+      const oh = isTalking ? talkPulse * Math.max(0, Math.sin(t * 7.0 + 1.8)) * 0.55 : 0;
+
+      if (currentScene) {
+        if (activeClipAction && mixer) {
+          mixer.update(dt);
+        } else {
+          applyProceduralHumanoidPose(t, dt, alpha);
+        }
+
+        // Facial blink & lip-sync morph targets (Avaturn / Ready Player Me / ARKit blendshapes)
+        if (morphMeshes.length > 0) {
+          setMorphValue(['eyeBlinkLeft', 'eyeBlinkRight', 'blink', 'eyesClosed'], blinkVal);
+          setMorphValue(['jawOpen', 'mouthOpen', 'viseme_aa'], aa * 0.72);
+          setMorphValue(['viseme_O', 'mouthFunnel'], oh * 0.65);
+          const smileVal = (currentExpression === 'happy' || currentPose === 'dance' || currentPose === 'wave') ? 0.55 : 0.12;
+          setMorphValue(['mouthSmile', 'mouthSmileLeft', 'mouthSmileRight'], smileVal);
+        }
+        // Fallback Jaw bone rotation if model uses bone-based jaw instead of morph targets
+        if (humanoid && humanoid.jaw) {
+          applyBoneDelta(humanoid.jaw, aa * 0.28, 0, 0, 0.35);
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  } catch (err) {
+    console.error(err);
+    notifyAndroid('error', (err && err.message) ? err.message : '3D init failed');
+  }
+</script>
+</body>
+</html>

@@ -7,7 +7,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -39,14 +38,11 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.Checkroom
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
@@ -84,7 +80,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.ai.LiveCallStatus
 import com.example.automation.AutomationState
-import com.example.avatar.VrmStageWebView
+import com.example.avatar.GlbStageWebView
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
 import com.example.data.MiraConfig
@@ -93,7 +89,7 @@ import com.example.data.MiraMode
 import com.example.overlay.MiraOrbService
 import com.example.ui.components.CameraPreviewBox
 import com.example.ui.components.GlowingMicOrb
-import com.example.ui.components.RealisticStageView
+import com.example.ui.components.HeroAuroraOrb
 import com.example.ui.theme.ElevatedGlass
 import com.example.ui.theme.ErrorCoral
 import com.example.ui.theme.LiaGlowViolet
@@ -112,10 +108,10 @@ import java.io.File
 @Composable
 fun LiveStageScreen(
     config: MiraConfig,
-    selectedVrmFile: File?,
+    selectedGlbFile: File?,
     currentPose: AvatarPose,
     currentExpression: AvatarExpression,
-    vrmStatus: String,
+    glbStatus: String,
     isLiveCallActive: Boolean,
     callStatus: LiveCallStatus,
     isMicMuted: Boolean,
@@ -128,8 +124,7 @@ fun LiveStageScreen(
     isOrbRunning: Boolean,
     cameraVisionEnabled: Boolean,
     isEarpieceActive: Boolean,
-    isGeneratingLook: Boolean,
-    onVrmStatusChanged: (String, String) -> Unit,
+    onGlbStatusChanged: (String, String) -> Unit,
     onSelectPose: (AvatarPose) -> Unit,
     onSendMessage: (String, Bitmap?) -> Unit,
     onToggleLiveCall: ((() -> Bitmap?)?) -> Unit,
@@ -138,10 +133,8 @@ fun LiveStageScreen(
     onToggleCamera: (Boolean) -> Unit,
     onRegisterCameraProvider: ((() -> Bitmap?)?) -> Unit,
     onSendLiveCameraFrame: () -> Unit,
-    onImportVrmUri: (Uri) -> Unit,
-    onPickCustomPhoto: (Uri) -> Unit,
-    onResetRealisticLook: () -> Unit,
-    onQuickChangeLook: (String) -> Unit,
+    onImportGlbUri: (Uri) -> Unit,
+    onSelectOrbOnly: () -> Unit,
     onStopAutomation: () -> Unit,
     onDismissBanner: () -> Unit,
     onNavigateToModes: () -> Unit,
@@ -153,17 +146,12 @@ fun LiveStageScreen(
     var snapshotProvider by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
 
     val isHindi = config.selectedLanguage == MiraLanguage.HINDI
+    val isOrbOnly = config.isOrbOnlyMode || selectedGlbFile == null
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) onPickCustomPhoto(uri)
-    }
-
-    val vrmPickerLauncher = rememberLauncherForActivityResult(
+    val glbPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onImportVrmUri(uri)
+        if (uri != null) onImportGlbUri(uri)
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -192,49 +180,106 @@ fun LiveStageScreen(
         MiraMode.CUSTOM_MODE -> LuminousCyan
     }
 
+    val startOrToggleCall = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted || isLiveCallActive) {
+            onToggleLiveCall(snapshotProvider)
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val minimalStatus = when {
+        isLiveCallActive && callStatus == LiveCallStatus.CONNECTING ->
+            if (isHindi) "${config.assistantName} कनेक्ट हो रही है..." else "${config.assistantName} কানেক্ট হচ্ছে..."
+        isLiveCallActive && isMicMuted ->
+            if (isHindi) "माइक म्यूट है" else "মাইক মিউট করা"
+        isLiveCallActive && isSpeaking ->
+            if (isHindi) "${config.assistantName} बोल रही है..." else "${config.assistantName} কথা বলছে..."
+        isLiveCallActive ->
+            if (isHindi) "${config.assistantName} सुन रही है..." else "${config.assistantName} শুনছে..."
+        isThinking ->
+            if (isHindi) "${config.assistantName} सोच रही है..." else "${config.assistantName} ভাবছে..."
+        else ->
+            if (isHindi) "बात करने के लिए टैप करें" else "কথা বলতে ট্যাপ করুন"
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // 1. Photorealistic LIA-style Stage (default) OR 3D VRM Stage
-        if (config.isRealisticMode) {
-            RealisticStageView(
-                config = config,
-                currentPose = currentPose,
-                currentExpression = currentExpression,
-                isSpeaking = isSpeaking,
-                speechIntensity = speechIntensity,
-                isGeneratingLook = isGeneratingLook,
-                reduceMotion = config.reduceMotion,
-                modifier = Modifier.fillMaxSize()
-            )
+        // 1. Center Multi-Color Hero Aurora Orb (default until .glb added) OR Realistic 3D GLB Stage
+        if (isOrbOnly) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                LiaViolet.copy(alpha = 0.22f),
+                                ObsidianNight,
+                                MaterialTheme.colorScheme.background
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier.padding(bottom = 64.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HeroAuroraOrb(
+                        orbStyle = config.orbStyle,
+                        isActive = isLiveCallActive,
+                        isSpeaking = isSpeaking,
+                        isMuted = isMicMuted,
+                        voiceLevel = maxOf(
+                            if (isMicMuted) 0f else micLevel,
+                            if (isSpeaking) speechIntensity else 0f
+                        ),
+                        reduceMotion = config.reduceMotion,
+                        size = 246.dp,
+                        tag = if (isLiveCallActive) "end_live_call_orb" else "start_live_call_button",
+                        onClick = startOrToggleCall
+                    )
+                    Text(
+                        text = minimalStatus,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isLiveCallActive) LiaGlowViolet else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         } else {
-            VrmStageWebView(
-                vrmFile = selectedVrmFile,
+            GlbStageWebView(
+                glbFile = selectedGlbFile,
                 pose = currentPose,
                 expression = currentExpression,
                 isSpeaking = isSpeaking,
                 speechIntensity = speechIntensity,
                 reduceMotion = config.reduceMotion,
-                onStatusChanged = onVrmStatusChanged,
+                onStatusChanged = onGlbStatusChanged,
                 modifier = Modifier.fillMaxSize()
             )
-        }
 
-        // Top & bottom subtle gradient vignette for HUD legibility
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to ObsidianNight.copy(alpha = 0.65f),
-                        0.22f to Color.Transparent,
-                        0.68f to Color.Transparent,
-                        1.0f to ObsidianNight.copy(alpha = 0.92f)
+            // Top & bottom subtle gradient vignette for HUD legibility
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to ObsidianNight.copy(alpha = 0.65f),
+                            0.22f to Color.Transparent,
+                            0.68f to Color.Transparent,
+                            1.0f to ObsidianNight.copy(alpha = 0.92f)
+                        )
                     )
-                )
-        )
+            )
+        }
 
         // 2. Clean LIA-style Top Header (Mode pill left, Name center, Quick Tools right)
         Column(
@@ -420,52 +465,29 @@ fun LiveStageScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val startOrToggleCall = {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (granted || isLiveCallActive) {
-                    onToggleLiveCall(snapshotProvider)
-                } else {
-                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
+            if (!isOrbOnly) {
+                // Signature LIA Glowing Call/Mic Orb positioned cleanly below the 3D .glb avatar
+                GlowingMicOrb(
+                    orbStyle = config.orbStyle,
+                    isActive = isLiveCallActive,
+                    isSpeaking = isSpeaking,
+                    isMuted = isMicMuted,
+                    voiceLevel = maxOf(
+                        if (isMicMuted) 0f else micLevel,
+                        if (isSpeaking) speechIntensity else 0f
+                    ),
+                    reduceMotion = config.reduceMotion,
+                    size = if (isLiveCallActive) 92.dp else 78.dp,
+                    tag = if (isLiveCallActive) "end_live_call_orb" else "start_live_call_button",
+                    onClick = startOrToggleCall
+                )
+
+                Text(
+                    text = minimalStatus,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isLiveCallActive) LiaGlowViolet else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-
-            // Signature LIA Glowing Call/Mic Orb positioned cleanly below the 3D avatar
-            GlowingMicOrb(
-                orbStyle = config.orbStyle,
-                isActive = isLiveCallActive,
-                isSpeaking = isSpeaking,
-                isMuted = isMicMuted,
-                voiceLevel = maxOf(if (isMicMuted) 0f else micLevel, if (isSpeaking) speechIntensity else 0f),
-                reduceMotion = config.reduceMotion,
-                size = if (isLiveCallActive) 92.dp else 78.dp,
-                tag = if (isLiveCallActive) "end_live_call_orb" else "start_live_call_button",
-                onClick = startOrToggleCall
-            )
-
-            // Minimal 1-line status ONLY (no dialogue text / no captions!)
-            val minimalStatus = when {
-                isLiveCallActive && callStatus == LiveCallStatus.CONNECTING ->
-                    if (isHindi) "${config.assistantName} कनेक्ट हो रही है..." else "${config.assistantName} কানেক্ট হচ্ছে..."
-                isLiveCallActive && isMicMuted ->
-                    if (isHindi) "माइक म्यूट है" else "মাইক মিউট করা"
-                isLiveCallActive && isSpeaking ->
-                    if (isHindi) "${config.assistantName} बोल रही है..." else "${config.assistantName} কথা বলছে..."
-                isLiveCallActive ->
-                    if (isHindi) "${config.assistantName} सुन रही है..." else "${config.assistantName} শুনছে..."
-                isThinking ->
-                    if (isHindi) "${config.assistantName} सोच रही है..." else "${config.assistantName} ভাবছে..."
-                else ->
-                    if (isHindi) "बात करने के लिए टैप करें" else "কথা বলতে ট্যাপ করুন"
-            }
-
-            Text(
-                text = minimalStatus,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (isLiveCallActive) LiaGlowViolet else MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             if (isLiveCallActive) {
                 // During active Live Call ONLY: Mute, Red End Call, and Speaker/Earpiece toggle at bottom thumb reach
@@ -608,7 +630,7 @@ fun LiveStageScreen(
                     }
                 }
 
-                // Slim LIA-style bottom quick pills (Chat, 3D Pose, Camera)
+                // Slim bottom quick pills (Chat, .glb / Pose, Camera)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
@@ -621,9 +643,13 @@ fun LiveStageScreen(
                         onClick = onNavigateToChat
                     )
                     QuickStageChip(
-                        icon = Icons.Rounded.AccessibilityNew,
-                        label = currentPose.label,
-                        active = currentPose != AvatarPose.IDLE,
+                        icon = if (isOrbOnly) Icons.Rounded.FileUpload else Icons.Rounded.AccessibilityNew,
+                        label = if (isOrbOnly) {
+                            if (isHindi) ".glb जोड़ें" else ".glb যোগ"
+                        } else {
+                            currentPose.label
+                        },
+                        active = !isOrbOnly && currentPose != AvatarPose.IDLE,
                         tag = "quick_pose_chip",
                         onClick = { showStageToolsSheet = true }
                     )
@@ -669,100 +695,56 @@ fun LiveStageScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isHindi) "रियल लुक, पोज़ और टूल्स" else "রিয়ালিস্টিক লুক ও পজিশন",
+                        text = if (isHindi) "3D कैरेक्टर (.glb) और टूल्स" else "৩ডি ক্যারেক্টার (.glb) ও টুলস",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (config.isRealisticMode) "Realistic" else vrmStatus,
+                        text = if (isOrbOnly) "Aurora Orb" else glbStatus,
                         style = MaterialTheme.typography.labelSmall,
                         color = SuccessMint
                     )
                 }
 
-                // Quick Outfit / Realistic Look controls
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val quickLooks = if (isHindi) {
-                        listOf(
-                            "नीली साड़ी" to "wearing an elegant royal blue silk saree with silver jewelry",
-                            "लाल साड़ी" to "wearing a gorgeous traditional crimson red and gold silk saree",
-                            "पार्टी ड्रेस" to "wearing a stylish evening cocktail gown"
-                        )
-                    } else {
-                        listOf(
-                            "নীল শাড়ি" to "wearing an elegant royal blue silk saree with silver jewelry",
-                            "লাল শাড়ি" to "wearing a gorgeous traditional crimson red and gold silk saree",
-                            "পার্টি ড্রেস" to "wearing a stylish evening cocktail gown"
-                        )
-                    }
-                    quickLooks.forEach { (label, prompt) ->
-                        AssistChip(
-                            onClick = {
-                                showStageToolsSheet = false
-                                onQuickChangeLook(prompt)
+                if (isOrbOnly) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ElevatedGlass,
+                        border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isHindi) {
+                                "जब तक कोई .glb 3D मॉडल नहीं जोड़ा जाता, Aurora Orb दिखेगा। Avaturn.me या Sketchfab से रिग्ड .glb फ़ाइल जोड़ें।"
+                            } else {
+                                "যতক্ষণ কোনো .glb ৩ডি মডেল যোগ না করা হবে, ততক্ষণ Aurora Orb দেখাবে। Avaturn.me বা Sketchfab থেকে রিগড .glb ফাইল যোগ করতে পারেন।"
                             },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.Checkroom,
-                                    contentDescription = null,
-                                    tint = RoseQuartz,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text(label) },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = ElevatedGlass,
-                                labelColor = MaterialTheme.colorScheme.onSurface
-                            ),
-                            border = BorderStroke(1.dp, RoseQuartz.copy(alpha = 0.5f))
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
-                    if (config.activeRealisticImagePath.isNotBlank()) {
-                        AssistChip(
-                            onClick = {
-                                showStageToolsSheet = false
-                                onResetRealisticLook()
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = LuminousCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text(if (isHindi) "असली रूप" else "আসল রূপ") },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = ElevatedGlass,
-                                labelColor = LuminousCyan
-                            ),
-                            border = BorderStroke(1.dp, LuminousCyan.copy(alpha = 0.5f))
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AvatarPose.entries.filter { it != AvatarPose.TALK }.forEach { pose ->
-                        val selected = currentPose == pose
-                        AssistChip(
-                            onClick = {
-                                onSelectPose(pose)
-                                showStageToolsSheet = false
-                            },
-                            label = { Text(pose.label) },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = if (selected) LiaViolet.copy(alpha = 0.28f) else ElevatedGlass,
-                                labelColor = if (selected) LiaGlowViolet else MaterialTheme.colorScheme.onSurface
-                            ),
-                            border = BorderStroke(1.dp, if (selected) LiaGlowViolet else SubtleBorder),
-                            modifier = Modifier.testTag("pose_chip_${pose.jsName}")
-                        )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AvatarPose.entries.filter { it != AvatarPose.TALK }.forEach { pose ->
+                            val selected = currentPose == pose
+                            AssistChip(
+                                onClick = {
+                                    onSelectPose(pose)
+                                    showStageToolsSheet = false
+                                },
+                                label = { Text(pose.label) },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = if (selected) LiaViolet.copy(alpha = 0.28f) else ElevatedGlass,
+                                    labelColor = if (selected) LiaGlowViolet else MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = BorderStroke(1.dp, if (selected) LiaGlowViolet else SubtleBorder),
+                                modifier = Modifier.testTag("pose_chip_${pose.jsName}")
+                            )
+                        }
                     }
                 }
 
@@ -770,33 +752,41 @@ fun LiveStageScreen(
                     OutlinedButton(
                         onClick = {
                             showStageToolsSheet = false
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            glbPickerLauncher.launch(arrayOf("*/*"))
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("pick_realistic_photo_button")
-                    ) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = RoseQuartz)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isHindi) "गैलरी फोटो" else "গ্যালারি ছবি", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            showStageToolsSheet = false
-                            vrmPickerLauncher.launch(arrayOf("*/*"))
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("import_vrm_button")
+                            .testTag("import_glb_button")
                     ) {
                         Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = LuminousCyan)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isHindi) ".vrm जोड़ें" else ".vrm যোগ", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (isHindi) "नया .glb जोड़ें" else "নতুন .glb যোগ",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (!isOrbOnly) {
+                        OutlinedButton(
+                            onClick = {
+                                showStageToolsSheet = false
+                                onSelectOrbOnly()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("switch_orb_only_button")
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoseQuartz)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Aurora Orb",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

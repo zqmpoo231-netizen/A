@@ -29,8 +29,8 @@ import java.io.FileInputStream
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun VrmStageWebView(
-    vrmFile: File?,
+fun GlbStageWebView(
+    glbFile: File?,
     pose: AvatarPose,
     expression: AvatarExpression,
     isSpeaking: Boolean,
@@ -42,14 +42,14 @@ fun VrmStageWebView(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pageLoaded, vrmFile?.absolutePath) {
+    LaunchedEffect(pageLoaded, glbFile?.absolutePath) {
         if (pageLoaded) {
-            val jsArg = if (vrmFile != null && vrmFile.exists()) {
-                "'https://appassets.androidplatform.net/vrm/${Uri.encode(vrmFile.name)}'"
+            val jsArg = if (glbFile != null && glbFile.exists()) {
+                "'https://appassets.androidplatform.net/glb/${Uri.encode(glbFile.name)}'"
             } else {
                 "''"
             }
-            webViewRef?.evaluateJavascript("window.loadVrm && window.loadVrm($jsArg);", null)
+            webViewRef?.evaluateJavascript("window.loadGlb && window.loadGlb($jsArg);", null)
         }
     }
 
@@ -112,7 +112,7 @@ fun VrmStageWebView(
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
-                        fun onVrmStatus(status: String, message: String) {
+                        fun onGlbStatus(status: String, message: String) {
                             post { onStatusChanged(status, message) }
                         }
                     },
@@ -141,12 +141,12 @@ fun VrmStageWebView(
                                 "Cache-Control" to "no-store"
                             )
                             when {
-                                path.startsWith("/vrm/") -> {
-                                    val fileName = Uri.decode(path.removePrefix("/vrm/"))
-                                    val targetFile = File(File(ctx.filesDir, "vrm"), fileName)
+                                path.startsWith("/glb/") -> {
+                                    val fileName = Uri.decode(path.removePrefix("/glb/"))
+                                    val targetFile = File(File(ctx.filesDir, "glb"), fileName)
                                     if (targetFile.exists()) {
                                         return WebResourceResponse(
-                                            "application/octet-stream",
+                                            "model/gltf-binary",
                                             null,
                                             200,
                                             "OK",
@@ -176,9 +176,9 @@ fun VrmStageWebView(
                                     }.getOrNull()
                                 }
 
-                                path == "/vrm_stage.html" -> {
+                                path == "/glb_stage.html" -> {
                                     return runCatching {
-                                        val stream = ctx.assets.open("vrm_stage.html")
+                                        val stream = ctx.assets.open("glb_stage.html")
                                         WebResourceResponse(
                                             "text/html",
                                             "UTF-8",
@@ -200,7 +200,7 @@ fun VrmStageWebView(
                         view?.evaluateJavascript("window.forceResize && window.forceResize();", null)
                     }
                 }
-                loadUrl("https://appassets.androidplatform.net/vrm_stage.html")
+                loadUrl("https://appassets.androidplatform.net/glb_stage.html")
                 webViewRef = this
             }
         }

@@ -2,11 +2,9 @@ package com.example.ui
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.R
 import com.example.ai.GeminiClient
 import com.example.ai.GeminiLiveCallClient
 import com.example.ai.LiveCallCallbacks
@@ -14,10 +12,11 @@ import com.example.ai.LiveCallStatus
 import com.example.automation.AutomationState
 import com.example.automation.MiraAccessibilityService
 import com.example.automation.MiraAutomationRunner
+import com.example.data.AutomationIntentParser
 import com.example.data.AvatarExpression
 import com.example.data.AvatarPose
+import com.example.data.CharacterModelInfo
 import com.example.data.ChatMessage
-import com.example.data.LookIntentParser
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
@@ -30,10 +29,8 @@ import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
 import com.example.data.PoseIntentParser
 import com.example.data.SystemPrompts
-import com.example.data.VrmCharacterInfo
 import com.example.overlay.MiraOrbService
 import com.example.voice.MiraVoiceManager
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,7 +39,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -81,8 +77,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentExpression = MutableStateFlow(AvatarExpression.NEUTRAL)
     val currentExpression: StateFlow<AvatarExpression> = _currentExpression.asStateFlow()
 
-    private val _vrmStatus = MutableStateFlow("Ready")
-    val vrmStatus: StateFlow<String> = _vrmStatus.asStateFlow()
+    private val _glbStatus = MutableStateFlow("Orb Active")
+    val glbStatus: StateFlow<String> = _glbStatus.asStateFlow()
 
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
@@ -99,10 +95,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _previewingVoice = MutableStateFlow<MiraSweetVoice?>(null)
     val previewingVoice: StateFlow<MiraSweetVoice?> = _previewingVoice.asStateFlow()
 
-    private val _isGeneratingLook = MutableStateFlow(false)
-    val isGeneratingLook: StateFlow<Boolean> = _isGeneratingLook.asStateFlow()
-
-    private var lastLookTriggerMs = 0L
+    private var lastAutomationTriggerMs = 0L
+    private var lastAutomationGoal = ""
 
     private val _isContinuousFallbackCall = MutableStateFlow(false)
     private var activeCameraProvider: (() -> Bitmap?)? = null
@@ -138,10 +132,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             override fun onPoseCommand(pose: AvatarPose, expression: AvatarExpression?) {
                 _currentPose.value = pose
                 expression?.let { _currentExpression.value = it }
-            }
-
-            override fun onChangeLookCommand(lookPrompt: String) {
-                triggerLookChange(lookPrompt)
             }
 
             override fun onPhoneTaskCommand(goal: String) {
@@ -238,10 +228,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun getSelectedVrmFile(): File? {
+    fun getSelectedGlbFile(): File? {
         val cfg = config.value
         val char = cfg.allCharacters.firstOrNull { it.id == cfg.selectedCharacterId } ?: return null
-        return if (char.isBuiltIn) null else repo.getVrmFile(char.fileName)
+        return if (char.isBuiltIn) null else repo.getGlbFile(char.fileName)
     }
 
     fun validateAndSaveApiKey(rawKey: String, onSaved: () -> Unit) {
@@ -306,16 +296,16 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         _currentExpression.value = expression
     }
 
-    fun onVrmStatusChanged(status: String, message: String) {
+    fun onGlbStatusChanged(status: String, message: String) {
         if (status == "pose_reset") {
             _currentPose.value = AvatarPose.IDLE
             return
         }
-        _vrmStatus.value = when (status) {
-            "vrm_ready" -> "3D VRM Active"
-            "fallback_ready" -> "3D Mira Ready"
-            "loading" -> "Loading VRM..."
-            "error" -> "VRM Error: $message"
+        _glbStatus.value = when (status) {
+            "glb_ready" -> "3D GLB Active"
+            "orb_mode" -> "Aurora Orb Active"
+            "loading" -> "Loading 3D..."
+            "error" -> "3D Error: $message"
             else -> message
         }
     }
@@ -433,13 +423,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             _currentPose.value = pose
             expr?.let { _currentExpression.value = it }
         }
-        if (LookIntentParser.isResetLook(clean)) {
-            resetRealisticLook()
-        } else {
-            LookIntentParser.detectLookChangeRequest(clean)?.let { lookReq ->
-                triggerLookChange(lookReq)
-            }
-        }
+        val directGoal = AutomationIntentParser.detectAutomationGoal(clean)
         if (isLiveCallActive.value && callStatus.value == LiveCallStatus.CONNECTED_LIVE) {
             viewModelScope.launch {
                 appendAndSaveMessage(
@@ -491,7 +475,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { res ->
                 res.pose?.let { _currentPose.value = it }
                 res.expression?.let { _currentExpression.value = it }
-                res.lookPrompt?.let { triggerLookChange(it) }
 
                 if (res.rememberFacts.isNotEmpty()) {
                     var updated = _memoryFacts.value
@@ -530,8 +513,9 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     startContinuousFallbackTurn()
                 }
 
-                if (!res.automationGoal.isNullOrBlank()) {
-                    startAutomationTask(res.automationGoal)
+                val goalToRun = res.automationGoal?.takeIf { it.isNotBlank() } ?: directGoalFallback(clean)
+                if (!goalToRun.isNullOrBlank()) {
+                    startAutomationTask(goalToRun)
                 }
             }.onFailure { err ->
                 _currentPose.value = AvatarPose.IDLE
@@ -573,11 +557,33 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun directGoalFallback(userText: String): String? =
+        AutomationIntentParser.detectAutomationGoal(userText)
+
     fun startAutomationTask(goal: String) {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (MiraAutomationRunner.state.value.isRunning &&
+            lastAutomationGoal.equals(cleanGoal, ignoreCase = true) &&
+            now - lastAutomationTriggerMs < 4000L
+        ) {
+            return
+        }
+        if (!MiraAutomationRunner.state.value.isRunning &&
+            lastAutomationGoal.equals(cleanGoal, ignoreCase = true) &&
+            now - lastAutomationTriggerMs < 3500L
+        ) {
+            return
+        }
+        lastAutomationGoal = cleanGoal
+        lastAutomationTriggerMs = now
+
         val cfg = config.value
         val preferred = cfg.resolvedChatModel.ifBlank { cfg.selectedModel }
         MiraAutomationRunner.startTask(
-            goal = goal,
+            context = getApplication(),
+            goal = cleanGoal,
             apiKey = cfg.apiKey,
             model = preferred
         ) { summary ->
@@ -713,91 +719,28 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.setVoiceVolume(clamped) }
     }
 
-    fun importVrmUri(uri: Uri) {
+    fun importGlbUri(uri: Uri) {
         viewModelScope.launch {
-            _vrmStatus.value = "Importing VRM..."
-            val res = repo.importVrmFromUri(uri)
+            _glbStatus.value = "Importing .glb..."
+            val res = repo.importGlbFromUri(uri)
             res.onSuccess { char ->
+                _glbStatus.value = "3D GLB Active"
                 _statusBanner.value = "${char.displayName} লোড হয়েছে!"
             }.onFailure { err ->
-                _statusBanner.value = "VRM ইমপোর্ট ব্যর্থ: ${err.localizedMessage}"
-                _vrmStatus.value = "Import Failed"
+                _statusBanner.value = ".glb ইমপোর্ট ব্যর্থ: ${err.localizedMessage}"
+                _glbStatus.value = "Import Failed"
             }
         }
     }
 
-    fun importCustomPhotoUri(uri: Uri) {
+    fun selectOrbOnlyMode() {
         viewModelScope.launch {
-            val res = repo.saveCustomPhotoFromUri(uri)
-            res.onSuccess {
-                _statusBanner.value = "আপনার রিয়ালিস্টিক ছবি সেট হয়েছে!"
-            }.onFailure { err ->
-                _statusBanner.value = "ছবি সেট করা যায়নি: ${err.localizedMessage}"
-            }
+            repo.selectCharacter("orb_only")
+            _glbStatus.value = "Aurora Orb Active"
         }
     }
 
-    fun resetRealisticLook() {
-        viewModelScope.launch {
-            repo.setActiveRealisticImagePath("")
-        }
-    }
-
-    fun triggerLookChange(rawPrompt: String) {
-        val prompt = rawPrompt.trim()
-        if (prompt.isBlank()) return
-        if (LookIntentParser.isResetLook(prompt) || prompt.equals("reset", ignoreCase = true)) {
-            resetRealisticLook()
-            return
-        }
-        val cfg = config.value
-        if (cfg.apiKey.isBlank()) return
-        val now = System.currentTimeMillis()
-        if (_isGeneratingLook.value || (now - lastLookTriggerMs < 9000L)) return
-        lastLookTriggerMs = now
-
-        viewModelScope.launch {
-            _isGeneratingLook.value = true
-            try {
-                if (!cfg.isRealisticMode) {
-                    repo.selectCharacter("realistic_lia")
-                }
-                val baseBitmap = withContext(Dispatchers.IO) {
-                    decodeBaseRealisticBitmap(cfg)
-                } ?: return@launch
-
-                val res = gemini.generateRealisticLook(
-                    apiKey = cfg.apiKey,
-                    baseBitmap = baseBitmap,
-                    lookInstruction = prompt
-                )
-                res.onSuccess { bytes ->
-                    repo.saveGeneratedLookBytes(bytes)
-                }.onFailure { err ->
-                    _statusBanner.value = "লুক পরিবর্তন ব্যর্থ: ${err.localizedMessage ?: "মডেল পাওয়া যায়নি"}"
-                }
-            } finally {
-                _isGeneratingLook.value = false
-            }
-        }
-    }
-
-    private fun decodeBaseRealisticBitmap(cfg: MiraConfig): Bitmap? {
-        if (cfg.selectedCharacterId == "realistic_custom" && cfg.customPhotoPath.isNotBlank()) {
-            val customFile = File(cfg.customPhotoPath)
-            if (customFile.exists()) {
-                BitmapFactory.decodeFile(customFile.absolutePath)?.let { return it }
-            }
-        }
-        val resId = if (cfg.selectedCharacterId == "realistic_saree") {
-            R.drawable.img_mira_realistic_saree_1797266923090
-        } else {
-            R.drawable.img_mira_realistic_default_1797266921415
-        }
-        return BitmapFactory.decodeResource(getApplication<Application>().resources, resId)
-    }
-
-    fun selectCharacter(character: VrmCharacterInfo) {
+    fun selectCharacter(character: CharacterModelInfo) {
         viewModelScope.launch { repo.selectCharacter(character.id) }
     }
 

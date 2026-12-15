@@ -42,9 +42,7 @@ class MiraPreferencesRepository(private val context: Context) {
         val CUSTOM_DESCRIPTION = stringPreferencesKey("custom_description")
         val AGE_18_CONFIRMED = booleanPreferencesKey("age_18_confirmed")
         val SELECTED_CHARACTER_ID = stringPreferencesKey("selected_character_id")
-        val ACTIVE_REALISTIC_IMAGE_PATH = stringPreferencesKey("active_realistic_image_path")
-        val CUSTOM_PHOTO_PATH = stringPreferencesKey("custom_photo_path")
-        val IMPORTED_CHARACTERS_JSON = stringPreferencesKey("imported_characters_json")
+        val IMPORTED_GLB_CHARACTERS_JSON = stringPreferencesKey("imported_glb_characters_json")
         val ENABLE_LIVE_SEARCH = booleanPreferencesKey("enable_live_search")
         val ENABLE_AUTO_SPEAK = booleanPreferencesKey("enable_auto_speak")
         val IS_EARPIECE_MODE = booleanPreferencesKey("is_earpiece_mode")
@@ -59,13 +57,18 @@ class MiraPreferencesRepository(private val context: Context) {
         val RESOLVED_LIVE_MODEL = stringPreferencesKey("resolved_live_model")
     }
 
-    val vrmDirectory: File
-        get() = File(context.filesDir, "vrm").apply { if (!exists()) mkdirs() }
-
-    val realisticDirectory: File
-        get() = File(context.filesDir, "realistic").apply { if (!exists()) mkdirs() }
+    val glbDirectory: File
+        get() = File(context.filesDir, "glb").apply { if (!exists()) mkdirs() }
 
     val configFlow: Flow<MiraConfig> = context.miraDataStore.data.map { prefs ->
+        val imported = parseCharactersJson(prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON])
+        val savedId = prefs[Keys.SELECTED_CHARACTER_ID] ?: "orb_only"
+        val validId = if (savedId == "orb_only" || imported.any { it.id == savedId }) {
+            savedId
+        } else {
+            "orb_only"
+        }
+
         MiraConfig(
             apiKey = prefs[Keys.API_KEY] ?: "",
             assistantName = prefs[Keys.ASSISTANT_NAME] ?: "Mira",
@@ -83,10 +86,8 @@ class MiraPreferencesRepository(private val context: Context) {
             customRelationship = prefs[Keys.CUSTOM_RELATIONSHIP] ?: "",
             customDescription = prefs[Keys.CUSTOM_DESCRIPTION] ?: "",
             isAge18Confirmed = prefs[Keys.AGE_18_CONFIRMED] ?: false,
-            selectedCharacterId = prefs[Keys.SELECTED_CHARACTER_ID] ?: "realistic_lia",
-            activeRealisticImagePath = prefs[Keys.ACTIVE_REALISTIC_IMAGE_PATH] ?: "",
-            customPhotoPath = prefs[Keys.CUSTOM_PHOTO_PATH] ?: "",
-            importedCharacters = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]),
+            selectedCharacterId = validId,
+            importedCharacters = imported,
             enableLiveSearch = prefs[Keys.ENABLE_LIVE_SEARCH] ?: true,
             enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
             isEarpieceMode = prefs[Keys.IS_EARPIECE_MODE] ?: false,
@@ -207,81 +208,67 @@ class MiraPreferencesRepository(private val context: Context) {
     suspend fun selectCharacter(characterId: String) {
         context.miraDataStore.edit {
             it[Keys.SELECTED_CHARACTER_ID] = characterId
-            it[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = ""
         }
     }
 
-    suspend fun setActiveRealisticImagePath(path: String) {
-        context.miraDataStore.edit {
-            it[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = path
-        }
-    }
-
-    suspend fun saveCustomPhotoFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun importGlbFromUri(uri: Uri): Result<CharacterModelInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val destFile = File(realisticDirectory, "custom_portrait_${System.currentTimeMillis()}.jpg")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output, bufferSize = 32 * 1024)
-                }
-            } ?: error("Could not read selected photo.")
-            if (destFile.length() < 512) {
-                destFile.delete()
-                error("Selected image file is empty.")
-            }
-            context.miraDataStore.edit { prefs ->
-                prefs[Keys.CUSTOM_PHOTO_PATH] = destFile.absolutePath
-                prefs[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = ""
-                prefs[Keys.SELECTED_CHARACTER_ID] = "realistic_custom"
-            }
-            destFile.absolutePath
-        }
-    }
+            val originalName = queryDisplayName(uri) ?: "character_${System.currentTimeMillis()}.glb"
+            val displayName = originalName
+                .removeSuffix(".glb")
+                .removeSuffix(".GLB")
+                .removeSuffix(".gltf")
+                .removeSuffix(".GLTF")
+            val id = "glb_${UUID.randomUUID().toString().take(8)}"
+            val safeFileName = "$id.glb"
+            val destFile = File(glbDirectory, safeFileName)
 
-    suspend fun saveGeneratedLookBytes(bytes: ByteArray): File = withContext(Dispatchers.IO) {
-        // Keep last 3 generated looks only to stay storage-clean
-        realisticDirectory.listFiles()?.filter { it.name.startsWith("gen_") }
-            ?.sortedByDescending { it.lastModified() }
-            ?.drop(2)
-            ?.forEach { it.delete() }
-        val file = File(realisticDirectory, "gen_${System.currentTimeMillis()}.jpg")
-        FileOutputStream(file).use { it.write(bytes) }
-        context.miraDataStore.edit {
-            it[Keys.ACTIVE_REALISTIC_IMAGE_PATH] = file.absolutePath
-        }
-        file
-    }
-
-    suspend fun importVrmFromUri(uri: Uri): Result<VrmCharacterInfo> = withContext(Dispatchers.IO) {
-        runCatching {
-            val originalName = queryDisplayName(uri) ?: "character_${System.currentTimeMillis()}.vrm"
-            val displayName = originalName.removeSuffix(".vrm").removeSuffix(".VRM")
-            val id = "vrm_${UUID.randomUUID().toString().take(8)}"
-            val safeFileName = "$id.vrm"
-            val destFile = File(vrmDirectory, safeFileName)
+            if (originalName.endsWith(".usdz", ignoreCase = true) ||
+                originalName.endsWith(".fbx", ignoreCase = true) ||
+                originalName.endsWith(".obj", ignoreCase = true)
+            ) {
+                error("শুধুমাত্র .glb ফাইল কাজ করবে (.usdz বা অন্য ফরম্যাট নয়)।")
+            }
 
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output, bufferSize = 32 * 1024)
                 }
-            } ?: error("Could not open selected VRM file.")
+            } ?: error("ফাইলটি ওপেন করা যায়নি।")
 
             if (destFile.length() < 1024) {
                 destFile.delete()
-                error("Selected file is empty or invalid.")
+                error("ফাইলটি অসম্পূর্ণ বা খালি।")
             }
 
-            val newChar = VrmCharacterInfo(
+            val header = ByteArray(4)
+            val readHeader = destFile.inputStream().use { it.read(header) }
+            val isGlbMagic = readHeader == 4 &&
+                header[0] == 'g'.code.toByte() &&
+                header[1] == 'l'.code.toByte() &&
+                header[2] == 'T'.code.toByte() &&
+                header[3] == 'F'.code.toByte()
+            val isGltfJson = readHeader >= 1 && header[0] == '{'.code.toByte()
+            if (!isGlbMagic && !isGltfJson) {
+                destFile.delete()
+                error("এটি সঠিক .glb ৩ডি ফাইল নয়। অনুগ্রহ করে .glb ফরম্যাটের ফাইল দিন।")
+            }
+
+            // Clean old unused files in realistic/vrm folders if present
+            File(context.filesDir, "realistic").deleteRecursively()
+            File(context.filesDir, "vrm").deleteRecursively()
+
+            val newChar = CharacterModelInfo(
                 id = id,
-                displayName = displayName,
+                displayName = displayName.ifBlank { "Realistic 3D Mira" },
                 fileName = safeFileName,
                 isBuiltIn = false
             )
 
             context.miraDataStore.edit { prefs ->
-                val current = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]).toMutableList()
+                val current = parseCharactersJson(prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON]).toMutableList()
                 current.add(newChar)
-                prefs[Keys.IMPORTED_CHARACTERS_JSON] = encodeCharactersJson(current)
+                prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON] = encodeCharactersJson(current)
                 prefs[Keys.SELECTED_CHARACTER_ID] = newChar.id
             }
             newChar
@@ -290,22 +277,22 @@ class MiraPreferencesRepository(private val context: Context) {
 
     suspend fun deleteImportedCharacter(characterId: String) = withContext(Dispatchers.IO) {
         context.miraDataStore.edit { prefs ->
-            val current = parseCharactersJson(prefs[Keys.IMPORTED_CHARACTERS_JSON]).toMutableList()
+            val current = parseCharactersJson(prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON]).toMutableList()
             val target = current.firstOrNull { it.id == characterId }
             if (target != null) {
-                File(vrmDirectory, target.fileName).delete()
+                File(glbDirectory, target.fileName).delete()
                 current.removeAll { it.id == characterId }
-                prefs[Keys.IMPORTED_CHARACTERS_JSON] = encodeCharactersJson(current)
+                prefs[Keys.IMPORTED_GLB_CHARACTERS_JSON] = encodeCharactersJson(current)
                 if (prefs[Keys.SELECTED_CHARACTER_ID] == characterId) {
-                    prefs[Keys.SELECTED_CHARACTER_ID] = "realistic_lia"
+                    prefs[Keys.SELECTED_CHARACTER_ID] = "orb_only"
                 }
             }
         }
     }
 
-    fun getVrmFile(fileName: String): File? {
+    fun getGlbFile(fileName: String): File? {
         if (fileName.isBlank()) return null
-        val file = File(vrmDirectory, fileName)
+        val file = File(glbDirectory, fileName)
         return if (file.exists()) file else null
     }
 
@@ -316,7 +303,7 @@ class MiraPreferencesRepository(private val context: Context) {
         }
     }
 
-    private fun parseCharactersJson(jsonStr: String?): List<VrmCharacterInfo> {
+    private fun parseCharactersJson(jsonStr: String?): List<CharacterModelInfo> {
         if (jsonStr.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(jsonStr)
@@ -324,7 +311,7 @@ class MiraPreferencesRepository(private val context: Context) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     add(
-                        VrmCharacterInfo(
+                        CharacterModelInfo(
                             id = obj.getString("id"),
                             displayName = obj.getString("displayName"),
                             fileName = obj.getString("fileName"),
@@ -336,7 +323,7 @@ class MiraPreferencesRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun encodeCharactersJson(list: List<VrmCharacterInfo>): String {
+    private fun encodeCharactersJson(list: List<CharacterModelInfo>): String {
         val arr = JSONArray()
         list.forEach { item ->
             arr.put(

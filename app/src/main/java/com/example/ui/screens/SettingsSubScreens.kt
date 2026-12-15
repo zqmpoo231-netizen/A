@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -75,6 +73,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.automation.AutomationState
+import com.example.data.CharacterModelInfo
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
@@ -82,7 +81,6 @@ import com.example.data.MiraOrbStyle
 import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
-import com.example.data.VrmCharacterInfo
 import com.example.overlay.MiraOrbService
 import com.example.ui.theme.ElevatedGlass
 import com.example.ui.theme.LiaGlowViolet
@@ -523,17 +521,13 @@ fun LookAndFeelSubScreen(
     onSetThemeStyle: (MiraThemeStyle) -> Unit,
     onSetOrbStyle: (MiraOrbStyle) -> Unit,
     onSetReduceMotion: (Boolean) -> Unit,
-    onSelectCharacter: (VrmCharacterInfo) -> Unit,
+    onSelectCharacter: (CharacterModelInfo) -> Unit,
     onDeleteCharacter: (String) -> Unit,
-    onImportVrmUri: (Uri) -> Unit,
-    onImportCustomPhotoUri: (Uri) -> Unit,
+    onImportGlbUri: (Uri) -> Unit,
     onBack: () -> Unit
 ) {
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) onImportCustomPhotoUri(uri)
-    }
-    val vrmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onImportVrmUri(uri)
+    val glbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImportGlbUri(uri)
     }
 
     SubScreenScaffold(title = "Look & feel", onBack = onBack) {
@@ -561,10 +555,15 @@ fun LookAndFeelSubScreen(
             }
         }
 
-        SubSectionCard(title = "Home character (Realistic & 3D)") {
+        SubSectionCard(title = "Home character (Aurora Orb & .glb 3D)") {
+            Text(
+                text = "Avaturn.me বা Sketchfab থেকে Rigged .glb ফাইল যোগ করলে রিয়েলিস্টিক ৩ডি অ্যানিমেশন দেখাবে। কোনো ফাইল না থাকলে Aurora Orb দেখাবে।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             config.allCharacters.forEach { character ->
                 val selected = character.id == config.selectedCharacterId
-                val accent = if (character.isRealistic) RoseQuartz else LuminousCyan
+                val accent = if (character.isBuiltIn) LiaGlowViolet else LuminousCyan
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (selected) accent.copy(alpha = 0.14f) else ElevatedGlass,
@@ -579,7 +578,7 @@ fun LookAndFeelSubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (character.isRealistic) Icons.Rounded.AutoAwesome else Icons.Rounded.Face,
+                            imageVector = if (character.isBuiltIn) Icons.Rounded.AutoAwesome else Icons.Rounded.Face,
                             contentDescription = null,
                             tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -601,31 +600,15 @@ fun LookAndFeelSubScreen(
             }
 
             OutlinedButton(
-                onClick = {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
+                onClick = { glbPicker.launch(arrayOf("*/*")) },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("settings_pick_realistic_photo_button")
-            ) {
-                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = RoseQuartz)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("গ্যালারি থেকে নিজের ছবি দিন (Realistic Photo)", color = RoseQuartz)
-            }
-
-            OutlinedButton(
-                onClick = { vrmPicker.launch(arrayOf("*/*")) },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_import_vrm_button")
+                    .testTag("settings_import_glb_button")
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, tint = LuminousCyan)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("নতুন .vrm ফাইল যোগ করুন", color = LuminousCyan)
+                Text("নতুন রিয়েলিস্টিক .glb ফাইল যোগ করুন", color = LuminousCyan)
             }
         }
 
@@ -863,7 +846,7 @@ fun AboutSubScreen(
     SubScreenScaffold(title = "Privacy & about", onBack = onBack) {
         SubSectionCard(title = "${config.assistantName} AI Companion") {
             Text(
-                text = "সংস্করণ ২.০ • অফলাইন 3D VRM ইঞ্জিন, রিয়েল-টাইম ভয়েস কল এবং প্রাইভেট ফোন অটোমেশন।",
+                text = "সংস্করণ ২.০ • ৩ডি .glb ক্যারেক্টার ইঞ্জিন, Aurora Orb, রিয়েল-টাইম ভয়েস কল এবং ভিজ্যুয়াল ফোন অটোমেশন।",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )

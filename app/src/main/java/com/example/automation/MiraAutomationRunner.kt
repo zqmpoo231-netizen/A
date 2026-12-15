@@ -1,6 +1,9 @@
 package com.example.automation
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import com.example.ai.GeminiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +19,7 @@ data class AutomationState(
     val isRunning: Boolean = false,
     val goal: String = "",
     val currentStep: Int = 0,
-    val maxSteps: Int = 25,
+    val maxSteps: Int = 100,
     val narration: String = "",
     val logs: List<String> = emptyList()
 )
@@ -31,26 +34,52 @@ object MiraAutomationRunner {
     val state: StateFlow<AutomationState> = _state.asStateFlow()
 
     fun startTask(
+        context: Context,
         goal: String,
         apiKey: String,
         model: String,
         onComplete: (String) -> Unit = {}
     ) {
+        val cleanGoal = goal.trim()
         val service = MiraAccessibilityService.instance
+
+        // If user just asked to open an app (e.g., "ইউটিউব খোলো"), launch it directly even if Accessibility isn't on yet!
         if (service == null) {
+            if (isSimpleOpenAppGoal(cleanGoal)) {
+                val launched = MiraAccessibilityService.launchAppFromAnyContext(context, cleanGoal)
+                if (launched) {
+                    val doneMsg = "অ্যাপ খুলে দিয়েছি!"
+                    _state.value = AutomationState(
+                        isRunning = false,
+                        goal = cleanGoal,
+                        narration = doneMsg,
+                        logs = listOf("Direct launch succeeded: $cleanGoal")
+                    )
+                    onComplete(doneMsg)
+                    return
+                }
+            }
+
+            val errMsg = "ফোনের ভেতরে কাজ করার জন্য Settings থেকে Mira Device Agent (Accessibility) অন করুন।"
             _state.value = AutomationState(
                 isRunning = false,
-                goal = goal,
-                narration = "Accessibility Service চালু নেই! Settings থেকে Mira Device Agent চালু করো।",
-                logs = listOf("Error: Accessibility service not enabled.")
+                goal = cleanGoal,
+                narration = errMsg,
+                logs = listOf("Accessibility service not enabled.")
             )
-            onComplete(_state.value.narration)
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            onComplete(errMsg)
             return
         }
+
         if (apiKey.isBlank()) {
             _state.value = AutomationState(
                 isRunning = false,
-                goal = goal,
+                goal = cleanGoal,
                 narration = "Gemini API Key সেট করা নেই।",
                 logs = listOf("Error: Missing Gemini API key.")
             )
@@ -61,16 +90,19 @@ object MiraAutomationRunner {
         activeJob?.cancel()
         activeJob = scope.launch {
             val stepHistory = mutableListOf<String>()
-            val logs = mutableListOf("শুরু করছি: $goal")
-            val maxSteps = 25
+            val logs = mutableListOf("শুরু করছি: $cleanGoal")
+            val maxSteps = if (cleanGoal.lowercase().let {
+                    it.contains("ক্যাশ") || it.contains("कैश") || it.contains("cache") || it.contains("সব")
+                }
+            ) 100 else 35
             val installedApps = service.getInstalledAppsSample()
 
             _state.value = AutomationState(
                 isRunning = true,
-                goal = goal,
+                goal = cleanGoal,
                 currentStep = 0,
                 maxSteps = maxSteps,
-                narration = "কাজ শুরু করছি: $goal",
+                narration = "কাজ শুরু করছি: $cleanGoal",
                 logs = logs.toList()
             )
 
@@ -83,7 +115,7 @@ object MiraAutomationRunner {
                 val planResult = gemini.planNextDeviceAction(
                     apiKey = apiKey,
                     preferredModel = model,
-                    goal = goal,
+                    goal = cleanGoal,
                     currentPackage = snapshot.packageName,
                     uiDump = snapshot.dump,
                     installedAppsHint = installedApps,
@@ -108,7 +140,7 @@ object MiraAutomationRunner {
 
                 val logEntry = "Step $step [${plan.action}]: ${plan.narration}"
                 logs.add(logEntry)
-                stepHistory.add("${plan.action}(${plan.text}) -> ${plan.narration}")
+                stepHistory.add("Step $step [${snapshot.packageName}] -> ${plan.action}(${plan.text}) | ${plan.narration}")
                 _state.value = _state.value.copy(
                     currentStep = step,
                     narration = plan.narration,
@@ -139,8 +171,13 @@ object MiraAutomationRunner {
                     "open_app" -> {
                         val launched = service.launchAppByQuery(plan.text)
                         if (!launched) {
-                            stepHistory.add("Failed to launch app '${plan.text}', try home & app drawer.")
+                            stepHistory.add("Failed to launch '${plan.text}'. Try exact label/package or home+drawer.")
                         }
+                        delay(1500)
+                    }
+
+                    "open_settings_section" -> {
+                        service.openSettingsSection(plan.text)
                         delay(1400)
                     }
 
@@ -149,17 +186,25 @@ object MiraAutomationRunner {
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
                         service.performTap(tx, ty)
-                        delay(1100)
+                        delay(1150)
+                    }
+
+                    "long_press" -> {
+                        val node = snapshot.targets.getOrNull(plan.targetNodeIndex)
+                        val tx = node?.centerX ?: plan.x
+                        val ty = node?.centerY ?: plan.y
+                        service.performLongPress(tx, ty)
+                        delay(1200)
                     }
 
                     "scroll_down" -> {
                         service.performScroll(down = true)
-                        delay(1000)
+                        delay(1050)
                     }
 
                     "scroll_up" -> {
                         service.performScroll(down = false)
-                        delay(1000)
+                        delay(1050)
                     }
 
                     "type_text" -> {
@@ -167,12 +212,12 @@ object MiraAutomationRunner {
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
                         service.performTypeText(tx, ty, plan.text)
-                        delay(1000)
+                        delay(1200)
                     }
 
                     "back" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        delay(900)
+                        delay(950)
                     }
 
                     "home" -> {
@@ -193,6 +238,14 @@ object MiraAutomationRunner {
             _state.value = _state.value.copy(isRunning = false, narration = finalSummary)
             onComplete(finalSummary)
         }
+    }
+
+    private fun isSimpleOpenAppGoal(goal: String): Boolean {
+        val g = goal.lowercase()
+        val hasOpenVerb = g.contains("খোল") || g.contains("ওপেন") || g.contains("खोलो") || g.contains("open ") || g.contains("launch ")
+        val isComplex = g.contains("ক্যাশ") || g.contains("कैश") || g.contains("cache") ||
+            g.contains("সার্চ") || g.contains("सर्च") || g.contains("চালাও") || g.contains("play ") || g.contains("ক্লিয়ার")
+        return hasOpenVerb && !isComplex
     }
 
     fun stopTask() {

@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity() {
                 val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
                 val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
                 val currentExpression by viewModel.currentExpression.collectAsStateWithLifecycle()
-                val vrmStatus by viewModel.vrmStatus.collectAsStateWithLifecycle()
+                val glbStatus by viewModel.glbStatus.collectAsStateWithLifecycle()
                 val isLiveCallActive by viewModel.isLiveCallActive.collectAsStateWithLifecycle()
                 val callStatus by viewModel.callStatus.collectAsStateWithLifecycle()
                 val isMicMuted by viewModel.isMicMuted.collectAsStateWithLifecycle()
@@ -133,7 +133,6 @@ class MainActivity : ComponentActivity() {
                 val cameraVisionEnabled by viewModel.cameraVisionEnabled.collectAsStateWithLifecycle()
                 val isEarpieceActive by viewModel.isEarpieceActive.collectAsStateWithLifecycle()
                 val previewingVoice by viewModel.previewingVoice.collectAsStateWithLifecycle()
-                val isGeneratingLook by viewModel.isGeneratingLook.collectAsStateWithLifecycle()
 
                 if (!isPrefsLoaded) {
                     return@MiraTheme
@@ -250,10 +249,10 @@ class MainActivity : ComponentActivity() {
                         composable(MiraRoutes.STAGE) {
                             LiveStageScreen(
                                 config = config,
-                                selectedVrmFile = viewModel.getSelectedVrmFile(),
+                                selectedGlbFile = viewModel.getSelectedGlbFile(),
                                 currentPose = currentPose,
                                 currentExpression = currentExpression,
-                                vrmStatus = vrmStatus,
+                                glbStatus = glbStatus,
                                 isLiveCallActive = isLiveCallActive,
                                 callStatus = callStatus,
                                 isMicMuted = isMicMuted,
@@ -266,8 +265,7 @@ class MainActivity : ComponentActivity() {
                                 isOrbRunning = isOrbRunning,
                                 cameraVisionEnabled = cameraVisionEnabled,
                                 isEarpieceActive = isEarpieceActive,
-                                isGeneratingLook = isGeneratingLook,
-                                onVrmStatusChanged = viewModel::onVrmStatusChanged,
+                                onGlbStatusChanged = viewModel::onGlbStatusChanged,
                                 onSelectPose = viewModel::setPose,
                                 onSendMessage = viewModel::sendMessage,
                                 onToggleLiveCall = viewModel::toggleLiveCall,
@@ -276,10 +274,8 @@ class MainActivity : ComponentActivity() {
                                 onToggleCamera = viewModel::setCameraVision,
                                 onRegisterCameraProvider = viewModel::registerCameraSnapshotProvider,
                                 onSendLiveCameraFrame = viewModel::pushLiveCameraFrameIfReady,
-                                onImportVrmUri = viewModel::importVrmUri,
-                                onPickCustomPhoto = viewModel::importCustomPhotoUri,
-                                onResetRealisticLook = viewModel::resetRealisticLook,
-                                onQuickChangeLook = viewModel::triggerLookChange,
+                                onImportGlbUri = viewModel::importGlbUri,
+                                onSelectOrbOnly = viewModel::selectOrbOnlyMode,
                                 onStopAutomation = viewModel::stopAutomationTask,
                                 onDismissBanner = viewModel::clearBanner,
                                 onNavigateToModes = {
@@ -391,8 +387,7 @@ class MainActivity : ComponentActivity() {
                                 onSetReduceMotion = viewModel::setReduceMotion,
                                 onSelectCharacter = viewModel::selectCharacter,
                                 onDeleteCharacter = viewModel::deleteCharacter,
-                                onImportVrmUri = viewModel::importVrmUri,
-                                onImportCustomPhotoUri = viewModel::importCustomPhotoUri,
+                                onImportGlbUri = viewModel::importGlbUri,
                                 onBack = { navController.popBackStack() }
                             )
                         }
