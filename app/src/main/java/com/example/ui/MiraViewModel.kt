@@ -413,7 +413,9 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         _isContinuousFallbackCall.value = false
 
         viewModelScope.launch {
-            val discovered = gemini.discoverModels(cfg.apiKey).getOrNull()
+            val forceModelRefresh = cfg.resolvedChatModel.contains("2.0-flash", true) ||
+                cfg.resolvedLiveModel.contains("2.0-flash", true)
+            val discovered = gemini.discoverModels(cfg.apiKey, forceRefresh = forceModelRefresh).getOrNull()
             if (discovered != null) {
                 repo.saveResolvedModels(
                     chatModel = discovered.chatModels.firstOrNull().orEmpty(),
@@ -422,8 +424,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val preferredLive = buildList {
-                if (cfg.resolvedLiveModel.isNotBlank()) add(cfg.resolvedLiveModel)
                 discovered?.liveModels?.let { addAll(it) }
+                if (cfg.resolvedLiveModel.isNotBlank() && !cfg.resolvedLiveModel.contains("2.0-flash", true)) {
+                    add(cfg.resolvedLiveModel)
+                }
             }.distinct()
 
             val systemPrompt = SystemPrompts.buildConversationSystemPrompt(
@@ -941,7 +945,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 gemini.synthesizeSweetSpeech(
                     apiKey = cfg.apiKey,
                     text = spokenText,
-                    voiceName = cfg.sweetVoice.apiVoiceName
+                    voiceName = cfg.sweetVoice.apiVoiceName,
+                    allowSlowLiveFallback = false
                 ).getOrNull()
             } else null
 

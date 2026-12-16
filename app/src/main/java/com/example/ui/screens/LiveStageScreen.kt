@@ -481,6 +481,8 @@ fun LiveStageScreen(
                             text = statusBanner.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onDismissBanner) {

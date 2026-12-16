@@ -54,8 +54,20 @@ data class UiNodeTarget(
     val centerY: Int,
     val label: String,
     val isEditable: Boolean,
-    val isClickable: Boolean = false
+    val isClickable: Boolean = false,
+    val isEnabled: Boolean = true
 )
+
+data class CacheTargetApp(
+    val label: String,
+    val packageName: String
+)
+
+enum class CacheClearOutcome {
+    CLEARED,
+    ALREADY_ZERO,
+    UNSUPPORTED_UI
+}
 
 data class UiSnapshot(
     val packageName: String,
@@ -292,13 +304,15 @@ class MiraAccessibilityService : AccessibilityService() {
                         centerY = rect.centerY(),
                         label = label,
                         isEditable = node.isEditable,
-                        isClickable = node.isClickable
+                        isClickable = node.isClickable,
+                        isEnabled = node.isEnabled
                     )
                 )
                 val flags = buildList {
                     if (node.isClickable) add("click")
                     if (node.isScrollable) add("scroll")
                     if (node.isEditable) add("edit")
+                    if (!node.isEnabled) add("disabled")
                 }.joinToString(",")
                 sb.appendLine("[$idx] $cls ($flags) \"${label.take(65)}\" @(${rect.centerX()},${rect.centerY()})")
             }
@@ -623,6 +637,222 @@ class MiraAccessibilityService : AccessibilityService() {
         return sorted.distinctBy { it.activityInfo.packageName }.take(120).joinToString(", ") { info ->
             "${info.loadLabel(pm)} (${info.activityInfo.packageName})"
         }
+    }
+
+    fun resolveCacheTargetApps(goal: String): List<CacheTargetApp> {
+        val g = goal.trim().lowercase()
+        val pm = packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(mainIntent, 0)
+        }.filter { it.activityInfo.packageName != packageName }
+
+        val wantsAllApps = g.contains("সব") || g.contains("সকল") || g.contains("all") ||
+            g.contains("सभी") || g.contains("सारे")
+
+        if (!wantsAllApps) {
+            // Check if the user named one specific app to clear cache for
+            val tokens = buildList {
+                localizedAliases.forEach { (k, aliases) ->
+                    if (g.contains(k)) addAll(aliases)
+                }
+                g.replace(Regex("(ক্যাশ|ক্লিয়ার|সাফ|পরিষ্কার|করো|কর|এর|অ্যাপ|cache|clear|clean|app|कैश|साफ़|करो)"), " ")
+                    .split(" ")
+                    .map { it.trim() }
+                    .filter { it.length >= 3 }
+                    .forEach { add(it) }
+            }.distinct()
+
+            val specific = tokens.firstNotNullOfOrNull { tok ->
+                resolved.firstOrNull { info ->
+                    val label = info.loadLabel(pm).toString().lowercase()
+                    val pkg = info.activityInfo.packageName.lowercase()
+                    label == tok || pkg == tok || label.contains(tok) || pkg.contains(tok)
+                }
+            }
+            if (specific != null) {
+                return listOf(
+                    CacheTargetApp(
+                        label = specific.loadLabel(pm).toString().ifBlank { specific.activityInfo.packageName },
+                        packageName = specific.activityInfo.packageName
+                    )
+                )
+            }
+        }
+
+        val sorted = resolved.sortedBy { info ->
+            val pkg = info.activityInfo.packageName.lowercase()
+            val isSys = (info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isPopular = pkg.contains("youtube") || pkg.contains("whatsapp") ||
+                pkg.contains("facebook") || pkg.contains("chrome") || pkg.contains("instagram") ||
+                pkg.contains("tiktok") || pkg.contains("messenger") || pkg.contains("telegram") ||
+                pkg.contains("spotify") || pkg.contains("vending")
+            when {
+                !isSys && isPopular -> 0
+                !isSys -> 1
+                isPopular -> 2
+                else -> 3
+            }
+        }
+
+        return sorted
+            .distinctBy { it.activityInfo.packageName }
+            .filter { info ->
+                val pkg = info.activityInfo.packageName.lowercase()
+                !pkg.contains("settings") && !pkg.contains("systemui") && !pkg.contains("launcher")
+            }
+            .take(30)
+            .map { info ->
+                CacheTargetApp(
+                    label = info.loadLabel(pm).toString().ifBlank { info.activityInfo.packageName },
+                    packageName = info.activityInfo.packageName
+                )
+            }
+    }
+
+    suspend fun clearSingleAppCacheNatively(pkg: String): CacheClearOutcome {
+        val opened = runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+            )
+            true
+        }.getOrDefault(false)
+        if (!opened) return CacheClearOutcome.UNSUPPORTED_UI
+
+        // Wait up to 2.4s for the App Info screen to inflate its "Storage" row
+        val storageNode = waitForMatchingNode(timeoutMs = 2400L) { label, _ ->
+            isStorageRowLabel(label)
+        } ?: run {
+            val curPkg = rootInActiveWindow?.packageName?.toString()?.lowercase().orEmpty()
+            if (curPkg.contains("settings")) {
+                performReliableScroll(ScrollDirection.DOWN)
+                delay(280L)
+                findNodeRecursive(rootInActiveWindow) { label, _ -> isStorageRowLabel(label) }
+            } else {
+                null
+            }
+        } ?: return CacheClearOutcome.UNSUPPORTED_UI
+
+        val storageClicked = clickNodeOrCoordinates(storageNode)
+        if (!storageClicked) return CacheClearOutcome.UNSUPPORTED_UI
+
+        // Wait up to 2.2s for the Storage / Clear cache screen to load
+        var clearCacheNode = waitForMatchingNode(timeoutMs = 2200L) { label, _ ->
+            isClearCacheButtonLabel(label)
+        }
+        if (clearCacheNode == null) {
+            performReliableScroll(ScrollDirection.DOWN)
+            delay(240L)
+            clearCacheNode = findNodeRecursive(rootInActiveWindow) { label, _ ->
+                isClearCacheButtonLabel(label)
+            }
+        }
+        if (clearCacheNode == null) return CacheClearOutcome.UNSUPPORTED_UI
+
+        val clickableContainer = findClickableSelfOrAncestor(clearCacheNode)
+        val isBtnEnabled = clearCacheNode.isEnabled && (clickableContainer?.isEnabled ?: true)
+        if (!isBtnEnabled) {
+            return CacheClearOutcome.ALREADY_ZERO
+        }
+
+        val tapped = clickNodeOrCoordinates(clickableContainer ?: clearCacheNode)
+        delay(350L)
+        return if (tapped) CacheClearOutcome.CLEARED else CacheClearOutcome.UNSUPPORTED_UI
+    }
+
+    private suspend fun waitForMatchingNode(
+        timeoutMs: Long,
+        predicate: (String, AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val found = findNodeRecursive(rootInActiveWindow, predicate)
+            if (found != null) return found
+            delay(170L)
+        }
+        return null
+    }
+
+    private fun findNodeRecursive(
+        node: AccessibilityNodeInfo?,
+        predicate: (String, AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val combined = listOf(text, desc).filter { it.isNotBlank() }.joinToString(" ")
+        if (predicate(combined, node)) return node
+        for (i in 0 until node.childCount) {
+            val childMatch = findNodeRecursive(node.getChild(i), predicate)
+            if (childMatch != null) return childMatch
+        }
+        return null
+    }
+
+    private fun findClickableSelfOrAncestor(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        var cur = node
+        var steps = 0
+        while (cur != null && steps < 5) {
+            if (cur.isClickable) return cur
+            cur = cur.parent
+            steps++
+        }
+        return null
+    }
+
+    private suspend fun clickNodeOrCoordinates(node: AccessibilityNodeInfo): Boolean {
+        val target = findClickableSelfOrAncestor(node) ?: node
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() > 4 && rect.height() > 4) {
+            showTapIndicatorAt(rect.centerX(), rect.centerY())
+        }
+        if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        if (rect.width() > 4 && rect.height() > 4) {
+            return performSmartTap(-1, rect.centerX(), rect.centerY())
+        }
+        return false
+    }
+
+    private fun isStorageRowLabel(raw: String): Boolean {
+        val s = raw.trim().lowercase()
+        if (s.isBlank() || s.length > 48) return false
+        if (s.contains("clear") || s.contains("মুছ") || s.contains("সাফ") || s.contains("usb")) return false
+        return s == "storage" ||
+            s.contains("storage & cache") ||
+            s.contains("storage and cache") ||
+            s == "স্টোরেজ" ||
+            s.contains("স্টোরেজ ও ক্যাশ") ||
+            s == "स्टोरेज" ||
+            s.contains("स्टोरेज और कैश") ||
+            (s.contains("storage") && !s.contains("manage") && !s.contains("internal"))
+    }
+
+    private fun isClearCacheButtonLabel(raw: String): Boolean {
+        val s = raw.trim().lowercase()
+        if (s.isBlank() || s.length > 42) return false
+        // STRICT SAFETY: Never click "Clear data" / "Clear storage"
+        if (s.contains("data") || s.contains("ডেটা") || s.contains("डेटा") || s.contains("manage space")) {
+            return false
+        }
+        return s.contains("clear cache") ||
+            s.contains("ক্যাশ সাফ") ||
+            s.contains("ক্যাশ মুছ") ||
+            s.contains("ক্যাশ পরিষ্কার") ||
+            s.contains("ক্যাশ ক্লিয়ার") ||
+            s.contains("कैश साफ़") ||
+            s.contains("कैश साफ़") ||
+            s.contains("कैश मिटा") ||
+            s.contains("कैश साफ़ करें")
     }
 
     private fun dp(value: Int): Int {

@@ -151,6 +151,7 @@ class GeminiLiveCallClient(
     private var setupFallbackLevel = 0
     private var useLegacyMediaChunks = false
     private var reconnectCount = 0
+    private val deadLiveModels = HashSet<String>()
 
     fun updateAvailablePhotos(photos: List<ImportedPhotoAsset>, activePhotoId: String?) {
         availablePhotos = photos
@@ -191,10 +192,11 @@ class GeminiLiveCallClient(
         candidateModels = (preferredLiveModels + listOf(
             "gemini-2.5-flash-native-audio-preview-12-2025",
             "gemini-2.5-flash-native-audio-preview-09-2025",
-            "gemini-live-2.5-flash-native-audio",
-            "gemini-2.0-flash-live-001",
-            "gemini-2.0-flash-exp"
-        )).distinct()
+            "gemini-live-2.5-flash-native-audio"
+        ))
+            .map { it.removePrefix("models/").trim() }
+            .filter { it.isNotBlank() && !it.contains("2.0-flash", ignoreCase = true) && it !in deadLiveModels }
+            .distinct()
         candidateIndex = 0
 
         _callStatus.value = LiveCallStatus.CONNECTING
@@ -265,30 +267,43 @@ class GeminiLiveCallClient(
         watchdogJob?.cancel()
         webSocket = null
 
+        val lowerReason = reason.lowercase()
+        val isModelUnavailable = lowerReason.contains("not found") ||
+            lowerReason.contains("no longer available") ||
+            lowerReason.contains("not supported") ||
+            lowerReason.contains("does not exist")
+
         if (!receivedAnyAudioFromModel) {
-            when {
-                !useLegacyMediaChunks && setupCompleted -> {
-                    useLegacyMediaChunks = true
-                }
-                setupFallbackLevel < 3 -> {
-                    setupFallbackLevel++
-                    useLegacyMediaChunks = false
-                }
-                else -> {
-                    setupFallbackLevel = 0
-                    useLegacyMediaChunks = false
-                    candidateIndex++
+            if (isModelUnavailable) {
+                candidateModels.getOrNull(candidateIndex)?.let { deadLiveModels.add(it) }
+                setupFallbackLevel = 0
+                useLegacyMediaChunks = false
+                candidateIndex++
+            } else {
+                when {
+                    !useLegacyMediaChunks && setupCompleted -> {
+                        useLegacyMediaChunks = true
+                    }
+                    setupFallbackLevel < 3 -> {
+                        setupFallbackLevel++
+                        useLegacyMediaChunks = false
+                    }
+                    else -> {
+                        setupFallbackLevel = 0
+                        useLegacyMediaChunks = false
+                        candidateIndex++
+                    }
                 }
             }
             scope.launch {
-                delay(200)
+                delay(120)
                 connectNextCandidate()
             }
         } else if (code != 1000 && reconnectCount < 3) {
             reconnectCount++
             _callStatus.value = LiveCallStatus.RECONNECTING
             scope.launch {
-                delay(700)
+                delay(450)
                 connectNextCandidate()
             }
         } else {
@@ -302,6 +317,7 @@ class GeminiLiveCallClient(
             put("model", "models/$modelId")
             put("generationConfig", JSONObject().apply {
                 put("responseModalities", JSONArray().put("AUDIO"))
+                put("temperature", 0.85)
                 put("speechConfig", JSONObject().apply {
                     put("voiceConfig", JSONObject().apply {
                         put("prebuiltVoiceConfig", JSONObject().apply {
@@ -313,9 +329,20 @@ class GeminiLiveCallClient(
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", activeSystemPrompt)))
             })
+            if (setupFallbackLevel == 0) {
+                // Fast endpointing server VAD so Mira replies immediately when the user stops speaking
+                put("realtimeInputConfig", JSONObject().apply {
+                    put("automaticActivityDetection", JSONObject().apply {
+                        put("disabled", false)
+                        put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                        put("prefixPaddingMs", 100)
+                        put("silenceDurationMs", 400)
+                    })
+                })
+            }
             if (setupFallbackLevel <= 1) {
                 // In Gemini Live BidiGenerateContent v1beta, AudioTranscriptionConfig must be an empty object {}
-                // Passing unrecognized fields like languageCodes causes server setup rejection.
                 put("inputAudioTranscription", JSONObject())
                 put("outputAudioTranscription", JSONObject())
             }
@@ -503,7 +530,7 @@ class GeminiLiveCallClient(
     private fun startFirstAudioWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
-            delay(8500)
+            delay(4200)
             if (isActive && !isEndedByUser && setupCompleted && !receivedAnyAudioFromModel) {
                 handleUnexpectedDisconnect(-3, "No audio response from live model")
             }
@@ -692,8 +719,8 @@ class GeminiLiveCallClient(
             }
 
             recorder.startRecording()
-            val chunk = ByteArray(3200)
-            val silenceChunk = ByteArray(3200)
+            val chunk = ByteArray(1920)
+            val silenceChunk = ByteArray(1920)
 
             while (isActive && !isEndedByUser && setupCompleted) {
                 val read = recorder.read(chunk, 0, chunk.size)
@@ -704,7 +731,10 @@ class GeminiLiveCallClient(
                     }
 
                     val level = computePcmRms(chunk, read)
-                    val suppressEcho = _isAiSpeaking.value && !currentEarpieceMode && level < 0.28f
+                    // Hardware AEC cancels loudspeaker echo; only gate ultra-low whisper noise while AI audio plays
+                    val hasHwAec = aec != null
+                    val echoThreshold = if (hasHwAec) 0.055f else 0.14f
+                    val suppressEcho = _isAiSpeaking.value && !currentEarpieceMode && level < echoThreshold
                     val payloadBytes = if (suppressEcho) silenceChunk else chunk
                     _userMicLevel.value = if (suppressEcho) 0f else level
 
@@ -780,7 +810,7 @@ class GeminiLiveCallClient(
         audioTrack = AudioTrack.Builder()
             .setAudioAttributes(attrs)
             .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuf * 4, 48000))
+            .setBufferSizeInBytes(maxOf(minBuf * 2, 12288))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build().apply {
                 setVolume(activeVolume)
@@ -810,7 +840,7 @@ class GeminiLiveCallClient(
 
                 speakingDecayJob?.cancel()
                 speakingDecayJob = scope.launch {
-                    delay(650)
+                    delay(280)
                     _isAiSpeaking.value = false
                     _aiVoiceLevel.value = 0f
                     isPrebuffering = true
@@ -818,7 +848,7 @@ class GeminiLiveCallClient(
 
                 if (isPrebuffering) {
                     jitterBuffer.write(pcm)
-                    if (jitterBuffer.size() >= 4800) {
+                    if (jitterBuffer.size() >= 2400) {
                         val buffered = jitterBuffer.toByteArray()
                         jitterBuffer.reset()
                         isPrebuffering = false

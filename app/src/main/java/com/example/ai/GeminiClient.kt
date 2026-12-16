@@ -26,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class GeminiChatResult(
@@ -55,9 +56,15 @@ data class DiscoveredModels(
 class GeminiClient {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(55, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val fastTtsClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -67,6 +74,30 @@ class GeminiClient {
 
     @Volatile
     private var cachedModels: DiscoveredModels? = null
+
+    private val deadModels = ConcurrentHashMap.newKeySet<String>()
+    private val modelsRejectingThinking = ConcurrentHashMap.newKeySet<String>()
+
+    private fun isDeprecatedOrDead(modelId: String): Boolean {
+        val id = modelId.removePrefix("models/").trim().lowercase()
+        if (id.isBlank() || id == "auto") return false
+        return id in deadModels || id.contains("2.0-flash")
+    }
+
+    private fun markDeadIfModelError(modelId: String, errorMsg: String?) {
+        val msg = errorMsg.orEmpty().lowercase()
+        if (msg.contains("no longer available") ||
+            msg.contains("is not found") ||
+            msg.contains("not supported") ||
+            msg.contains("does not exist") ||
+            msg.contains("deprecated")
+        ) {
+            deadModels.add(modelId.removePrefix("models/").trim().lowercase())
+            Regex("models/([a-z0-9._-]+)").find(msg)?.groupValues?.getOrNull(1)?.let { named ->
+                deadModels.add(named)
+            }
+        }
+    }
 
     suspend fun discoverModels(apiKey: String, forceRefresh: Boolean = false): Result<DiscoveredModels> =
         withContext(Dispatchers.IO) {
@@ -108,6 +139,8 @@ class GeminiClient {
                                 add(methodsArr.getString(j))
                             }
                         }
+
+                        if (isDeprecatedOrDead(id)) continue
 
                         if ("bidiGenerateContent" in methods && !id.contains("translate", ignoreCase = true)) {
                             liveList.add(id)
@@ -171,12 +204,12 @@ class GeminiClient {
                 bmp.recycle()
             }
 
-            val discovered = discoverModels(key).getOrNull()
+            val discovered = discoverModels(key, forceRefresh = isDeprecatedOrDead(preferredModel)).getOrNull()
             val candidates = buildList {
-                preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
-                discovered?.chatModels?.take(4)?.let { addAll(it) }
-                addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
-            }.distinct()
+                preferredModel.takeIf { it.isNotBlank() && it != "auto" && !isDeprecatedOrDead(it) }?.let { add(it) }
+                discovered?.chatModels?.filterNot { isDeprecatedOrDead(it) }?.take(3)?.let { addAll(it) }
+                addAll(listOf("gemini-3.8-flash", "gemini-2.5-flash"))
+            }.filterNot { isDeprecatedOrDead(it) }.distinct().take(3)
 
             val prompt = """
 Analyze this companion photo so the AI companion knows what she looks like / is wearing in this look and can softly animate the body in real time.
@@ -242,26 +275,55 @@ Rules:
 
             var lastErr: Throwable? = null
             for (modelId in candidates) {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                val attempt = runCatching {
-                    client.newCall(request).execute().use { response ->
-                        val rawBody = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) {
-                            error(extractErrorMessage(rawBody) ?: "Photo Analysis Error (${response.code})")
-                        }
-                        val rawText = extractTextFromCandidate(rawBody)
-                        parseAnalyzedPhotoJson(rawText, existingAsset, mlRig)
-                    }
-                }
+                if (isDeprecatedOrDead(modelId)) continue
+                val attempt = executePhotoAnalysisCall(key, modelId, payload, existingAsset, mlRig)
                 if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
-                lastErr = attempt.exceptionOrNull()
+                val err = attempt.exceptionOrNull()
+                markDeadIfModelError(modelId, err?.message)
+                lastErr = err
             }
             throw lastErr ?: IllegalStateException("AI দিয়ে ছবিটি চেনা যায়নি।")
+        }
+    }
+
+    private fun executePhotoAnalysisCall(
+        key: String,
+        modelId: String,
+        basePayload: JSONObject,
+        existingAsset: ImportedPhotoAsset,
+        mlRig: PhotoRigData?
+    ): Result<ImportedPhotoAsset> {
+        val includeNoThinking = modelId !in modelsRejectingThinking && modelId.contains("flash", ignoreCase = true)
+        val attempt1 = runSinglePhotoAnalysis(key, modelId, withThinkingZero(basePayload, includeNoThinking), existingAsset, mlRig)
+        if (attempt1.isSuccess) return attempt1
+        val msg = attempt1.exceptionOrNull()?.message.orEmpty().lowercase()
+        if (includeNoThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("unknown name"))) {
+            modelsRejectingThinking.add(modelId)
+            return runSinglePhotoAnalysis(key, modelId, basePayload, existingAsset, mlRig)
+        }
+        return attempt1
+    }
+
+    private fun runSinglePhotoAnalysis(
+        key: String,
+        modelId: String,
+        payload: JSONObject,
+        existingAsset: ImportedPhotoAsset,
+        mlRig: PhotoRigData?
+    ): Result<ImportedPhotoAsset> = runCatching {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                error(extractErrorMessage(rawBody) ?: "Photo Analysis Error (${response.code})")
+            }
+            val rawText = extractTextFromCandidate(rawBody)
+            parseAnalyzedPhotoJson(rawText, existingAsset, mlRig)
         }
     }
 
@@ -398,7 +460,10 @@ Rules:
             val key = config.apiKey.trim()
             if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
 
-            val discovered = discoverModels(key).getOrNull()
+            val discovered = discoverModels(
+                key,
+                forceRefresh = isDeprecatedOrDead(config.resolvedChatModel)
+            ).getOrNull()
             if (discovered != null) {
                 onModelsResolved(
                     discovered.chatModels.firstOrNull().orEmpty(),
@@ -416,7 +481,8 @@ Rules:
 
             var lastError: Throwable? = null
             for (modelId in candidates) {
-                val attempt = executeChatCall(
+                if (isDeprecatedOrDead(modelId)) continue
+                val attempt = executeChatCallWithFastConfig(
                     key = key,
                     modelId = modelId,
                     systemPrompt = systemPrompt,
@@ -427,11 +493,12 @@ Rules:
                     return@runCatching attempt.getOrThrow()
                 }
                 val err = attempt.exceptionOrNull()
+                markDeadIfModelError(modelId, err?.message)
                 lastError = err
 
                 val msg = err?.message.orEmpty().lowercase()
                 if (config.enableLiveSearch && (msg.contains("tool") || msg.contains("search") || msg.contains("grounding"))) {
-                    val noSearchAttempt = executeChatCall(
+                    val noSearchAttempt = executeChatCallWithFastConfig(
                         key = key,
                         modelId = modelId,
                         systemPrompt = systemPrompt,
@@ -446,9 +513,9 @@ Rules:
             }
 
             val refreshed = discoverModels(key, forceRefresh = true).getOrNull()
-            val freshTop = refreshed?.chatModels?.firstOrNull { it !in candidates }
+            val freshTop = refreshed?.chatModels?.firstOrNull { it !in candidates && !isDeprecatedOrDead(it) }
             if (freshTop != null) {
-                val retry = executeChatCall(
+                val retry = executeChatCallWithFastConfig(
                     key = key,
                     modelId = freshTop,
                     systemPrompt = systemPrompt,
@@ -480,12 +547,12 @@ Rules:
             val key = apiKey.trim()
             if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
 
-            val discovered = discoverModels(key).getOrNull()
+            val discovered = discoverModels(key, forceRefresh = isDeprecatedOrDead(preferredModel)).getOrNull()
             val candidates = buildList {
-                discovered?.chatModels?.take(4)?.let { addAll(it) }
-                preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
-                addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
-            }.distinct()
+                discovered?.chatModels?.filterNot { isDeprecatedOrDead(it) }?.take(3)?.let { addAll(it) }
+                preferredModel.takeIf { it.isNotBlank() && it != "auto" && !isDeprecatedOrDead(it) }?.let { add(it) }
+                addAll(listOf("gemini-3.8-flash", "gemini-2.5-flash"))
+            }.filterNot { isDeprecatedOrDead(it) }.distinct().take(2)
 
             val promptText = buildString {
                 appendLine("USER GOAL: $goal")
@@ -505,14 +572,14 @@ Rules:
                     JSONObject().apply {
                         put("inline_data", JSONObject().apply {
                             put("mime_type", "image/jpeg")
-                            put("data", bitmapToBase64(screenshot, maxDim = 768))
+                            put("data", bitmapToBase64(screenshot, maxDim = 640))
                         })
                     }
                 )
             }
             parts.put(JSONObject().put("text", promptText))
 
-            val payload = JSONObject().apply {
+            val basePayload = JSONObject().apply {
                 put("system_instruction", JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", SystemPrompts.DEVICE_AUTOMATION_PROMPT)))
                 })
@@ -523,68 +590,97 @@ Rules:
                     }
                 ))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.15)
-                    put("maxOutputTokens", 2048)
+                    put("temperature", 0.1)
+                    put("maxOutputTokens", 512)
                     put("responseMimeType", "application/json")
                 })
             }
 
             var lastErr: Throwable? = null
             for (modelId in candidates) {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                val attempt = runCatching {
-                    client.newCall(request).execute().use { response ->
-                        val rawBody = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) {
-                            error(extractErrorMessage(rawBody) ?: "Automation Gemini Error (${response.code})")
-                        }
-                        val text = extractTextFromCandidate(rawBody)
-                        val startIdx = text.indexOf('{')
-                        val endIdx = text.lastIndexOf('}')
-                        val cleanJson = if (startIdx >= 0 && endIdx > startIdx) {
-                            text.substring(startIdx, endIdx + 1)
-                        } else {
-                            text.trim()
-                        }
-                        val obj = JSONObject(cleanJson)
-                        DeviceActionPlan(
-                            action = obj.optString("action", "wait"),
-                            targetNodeIndex = obj.optInt("targetNodeIndex", -1),
-                            x = obj.optInt("x", -1),
-                            y = obj.optInt("y", -1),
-                            text = obj.optString("text", ""),
-                            narration = obj.optString("narration", "কাজ চলছে...")
-                        )
-                    }
-                }
+                if (isDeprecatedOrDead(modelId)) continue
+                val includeNoThinking = modelId !in modelsRejectingThinking && modelId.contains("flash", ignoreCase = true)
+                val attempt = runSingleAutomationPlan(key, modelId, withThinkingZero(basePayload, includeNoThinking))
                 if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
-                lastErr = attempt.exceptionOrNull()
+
+                val msg = attempt.exceptionOrNull()?.message.orEmpty().lowercase()
+                if (includeNoThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("unknown name"))) {
+                    modelsRejectingThinking.add(modelId)
+                    val retry = runSingleAutomationPlan(key, modelId, basePayload)
+                    if (retry.isSuccess) return@runCatching retry.getOrThrow()
+                    lastErr = retry.exceptionOrNull()
+                } else {
+                    markDeadIfModelError(modelId, attempt.exceptionOrNull()?.message)
+                    lastErr = attempt.exceptionOrNull()
+                }
             }
             throw lastErr ?: IllegalStateException("ফোনের কাজের পরের ধাপ পাওয়া যায়নি।")
         }
     }
 
+    private fun runSingleAutomationPlan(
+        key: String,
+        modelId: String,
+        payload: JSONObject
+    ): Result<DeviceActionPlan> = runCatching {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                error(extractErrorMessage(rawBody) ?: "Automation Gemini Error (${response.code})")
+            }
+            val text = extractTextFromCandidate(rawBody)
+            val startIdx = text.indexOf('{')
+            val endIdx = text.lastIndexOf('}')
+            val cleanJson = if (startIdx >= 0 && endIdx > startIdx) {
+                text.substring(startIdx, endIdx + 1)
+            } else {
+                text.trim()
+            }
+            val obj = JSONObject(cleanJson)
+            DeviceActionPlan(
+                action = obj.optString("action", "wait"),
+                targetNodeIndex = obj.optInt("targetNodeIndex", -1),
+                x = obj.optInt("x", -1),
+                y = obj.optInt("y", -1),
+                text = obj.optString("text", ""),
+                narration = obj.optString("narration", "কাজ চলছে...")
+            )
+        }
+    }
+
     private fun buildChatModelCandidates(config: MiraConfig, discovered: DiscoveredModels?): List<String> {
         val list = mutableListOf<String>()
-        if (config.selectedModel.isNotBlank() && config.selectedModel != "auto") {
+        if (config.selectedModel.isNotBlank() && config.selectedModel != "auto" && !isDeprecatedOrDead(config.selectedModel)) {
             list.add(config.selectedModel)
         }
-        if (config.resolvedChatModel.isNotBlank()) {
+        if (config.resolvedChatModel.isNotBlank() && !isDeprecatedOrDead(config.resolvedChatModel)) {
             list.add(config.resolvedChatModel)
         }
-        discovered?.chatModels?.take(4)?.let { list.addAll(it) }
+        discovered?.chatModels?.filterNot { isDeprecatedOrDead(it) }?.take(3)?.let { list.addAll(it) }
         list.addAll(
             listOf(
-                "gemini-2.5-flash",
-                "gemini-2.0-flash"
+                "gemini-3.8-flash",
+                "gemini-2.5-flash"
             )
         )
-        return list.distinct()
+        return list.filterNot { isDeprecatedOrDead(it) }.distinct().take(3)
+    }
+
+    private fun withThinkingZero(payload: JSONObject, enableZeroThinking: Boolean): JSONObject {
+        if (!enableZeroThinking) return payload
+        return runCatching {
+            val copy = JSONObject(payload.toString())
+            val genCfg = copy.optJSONObject("generationConfig") ?: JSONObject()
+            genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            copy.put("generationConfig", genCfg)
+            copy
+        }.getOrDefault(payload)
     }
 
     private fun buildContentsArray(
@@ -623,12 +719,31 @@ Rules:
         return contents
     }
 
-    private fun executeChatCall(
+    private fun executeChatCallWithFastConfig(
         key: String,
         modelId: String,
         systemPrompt: String,
         contents: JSONArray,
         useSearch: Boolean
+    ): Result<GeminiChatResult> {
+        val disableThinking = modelId !in modelsRejectingThinking && modelId.contains("flash", ignoreCase = true)
+        val first = executeChatCall(key, modelId, systemPrompt, contents, useSearch, disableThinking)
+        if (first.isSuccess) return first
+        val msg = first.exceptionOrNull()?.message.orEmpty().lowercase()
+        if (disableThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("unknown name"))) {
+            modelsRejectingThinking.add(modelId)
+            return executeChatCall(key, modelId, systemPrompt, contents, useSearch, disableThinking = false)
+        }
+        return first
+    }
+
+    private fun executeChatCall(
+        key: String,
+        modelId: String,
+        systemPrompt: String,
+        contents: JSONArray,
+        useSearch: Boolean,
+        disableThinking: Boolean
     ): Result<GeminiChatResult> = runCatching {
         val payload = JSONObject().apply {
             put("system_instruction", JSONObject().apply {
@@ -640,7 +755,10 @@ Rules:
             }
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.88)
-                put("maxOutputTokens", 900)
+                put("maxOutputTokens", 700)
+                if (disableThinking) {
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                }
             })
         }
 
@@ -662,11 +780,12 @@ Rules:
     private fun chatModelRank(id: String): Int {
         val s = id.lowercase()
         return when {
-            s == "gemini-2.5-flash" -> 1
-            s.startsWith("gemini-2.5-flash") -> 2
-            s == "gemini-2.0-flash" -> 3
-            s.startsWith("gemini-3") && s.contains("flash") -> 4
-            s.contains("flash") -> 5
+            s.contains("2.0-flash") -> 99
+            s.startsWith("gemini-3") && s.contains("flash") && !s.contains("lite") -> 1
+            s == "gemini-2.5-flash" -> 2
+            s.startsWith("gemini-2.5-flash") && !s.contains("lite") -> 3
+            s.contains("flash-lite") -> 6
+            s.contains("flash") -> 8
             s.contains("pro") -> 15
             else -> 25
         }
@@ -675,12 +794,12 @@ Rules:
     private fun liveModelRank(id: String): Int {
         val s = id.lowercase()
         return when {
-            s.contains("2.5-flash-native-audio") -> 1
-            s.contains("live-2.5-flash") -> 2
-            s.contains("2.0-flash-live") -> 3
+            s.contains("2.0-flash") -> 99
+            s.contains("native-audio") && s.contains("3.") -> 1
+            s.contains("2.5-flash-native-audio") -> 2
+            s.contains("live-2.5-flash") -> 3
             s.contains("native-audio") -> 4
             s.contains("live") -> 5
-            s.contains("2.0-flash-exp") -> 6
             else -> 20
         }
     }
@@ -750,7 +869,8 @@ Rules:
     suspend fun synthesizeSweetSpeech(
         apiKey: String,
         text: String,
-        voiceName: String = "Leda"
+        voiceName: String = "Leda",
+        allowSlowLiveFallback: Boolean = true
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             val key = apiKey.trim()
@@ -759,10 +879,9 @@ Rules:
 
             val discovered = discoverModels(key).getOrNull()
             val modelsToTry = buildList {
-                discovered?.ttsModels?.let { addAll(it) }
-                add("gemini-2.5-flash-preview-tts")
-                add("gemini-2.5-pro-preview-tts")
-            }.distinct()
+                discovered?.ttsModels?.filterNot { isDeprecatedOrDead(it) }?.let { addAll(it) }
+                if (isEmpty()) add("gemini-2.5-flash-preview-tts")
+            }.filterNot { isDeprecatedOrDead(it) }.distinct().take(2)
 
             var lastError: Throwable? = null
             for (modelId in modelsToTry) {
@@ -793,7 +912,7 @@ Rules:
                     .build()
 
                 val attempt = runCatching {
-                    client.newCall(request).execute().use { response ->
+                    fastTtsClient.newCall(request).execute().use { response ->
                         val raw = response.body?.string().orEmpty()
                         if (!response.isSuccessful) {
                             error(extractErrorMessage(raw) ?: "TTS HTTP ${response.code}")
@@ -819,26 +938,28 @@ Rules:
                     }
                 }
                 if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
+                markDeadIfModelError(modelId, attempt.exceptionOrNull()?.message)
                 lastError = attempt.exceptionOrNull()
             }
 
-            // Fallback: 1-shot Live WebSocket audio synthesis so preview works with Live Call voices on any key tier
-            val liveCandidates = buildList {
-                discovered?.liveModels?.let { addAll(it) }
-                addAll(
-                    listOf(
-                        "gemini-2.5-flash-native-audio-preview-12-2025",
-                        "gemini-2.5-flash-native-audio-preview-09-2025",
-                        "gemini-live-2.5-flash-native-audio",
-                        "gemini-2.0-flash-live-001"
+            // Live WebSocket 1-shot audio fallback is only run for Settings voice preview or fast 1st candidate,
+            // never stalling normal chat replies across 4 WebSocket timeouts.
+            if (allowSlowLiveFallback) {
+                val liveCandidates = buildList {
+                    discovered?.liveModels?.filterNot { isDeprecatedOrDead(it) }?.let { addAll(it) }
+                    addAll(
+                        listOf(
+                            "gemini-2.5-flash-native-audio-preview-12-2025",
+                            "gemini-live-2.5-flash-native-audio"
+                        )
                     )
-                )
-            }.distinct().take(4)
+                }.filterNot { isDeprecatedOrDead(it) }.distinct().take(2)
 
-            for (liveModel in liveCandidates) {
-                val livePcm = synthesizeViaLiveWebSocket(key, liveModel, cleanText, voiceName)
-                if (livePcm != null && livePcm.isNotEmpty()) {
-                    return@runCatching livePcm
+                for (liveModel in liveCandidates) {
+                    val livePcm = synthesizeViaLiveWebSocket(key, liveModel, cleanText, voiceName)
+                    if (livePcm != null && livePcm.isNotEmpty()) {
+                        return@runCatching livePcm
+                    }
                 }
             }
 
@@ -851,7 +972,7 @@ Rules:
         modelId: String,
         text: String,
         voiceName: String
-    ): ByteArray? = withTimeoutOrNull(10_000L) {
+    ): ByteArray? = withTimeoutOrNull(4500L) {
         val deferred = CompletableDeferred<ByteArray?>()
         val pcmBuffer = ByteArrayOutputStream()
         val wsUrl =

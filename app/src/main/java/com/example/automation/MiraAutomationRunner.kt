@@ -74,6 +74,22 @@ object MiraAutomationRunner {
             return
         }
 
+        val wantsCacheClear = cleanGoal.lowercase().let {
+            it.contains("ক্যাশ") || it.contains("कैश") || it.contains("cache")
+        }
+
+        if (wantsCacheClear) {
+            runNativeCacheCleaner(
+                context = context,
+                service = service,
+                cleanGoal = cleanGoal,
+                apiKey = apiKey,
+                model = model,
+                onComplete = onComplete
+            )
+            return
+        }
+
         if (apiKey.isBlank()) {
             _state.value = AutomationState(
                 isRunning = false,
@@ -97,14 +113,132 @@ object MiraAutomationRunner {
             initialLog = fastResult.logMessage
         } else {
             effectiveGoal = cleanGoal
-            initialDelayMs = 250L
-            maxSteps = if (cleanGoal.lowercase().let {
-                    it.contains("ক্যাশ") || it.contains("कैश") || it.contains("cache") || it.contains("সব")
-                }
-            ) 100 else 30
+            initialDelayMs = 200L
+            maxSteps = 30
             initialLog = "শুরু করছি: $cleanGoal"
         }
 
+        launchVisionAutomationLoop(
+            service = service,
+            cleanGoal = cleanGoal,
+            effectiveGoal = effectiveGoal,
+            initialDelayMs = initialDelayMs,
+            maxSteps = maxSteps,
+            initialLog = initialLog,
+            apiKey = apiKey,
+            model = model,
+            onComplete = onComplete
+        )
+    }
+
+    private fun runNativeCacheCleaner(
+        context: Context,
+        service: MiraAccessibilityService,
+        cleanGoal: String,
+        apiKey: String,
+        model: String,
+        onComplete: (String) -> Unit
+    ) {
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            val targets = service.resolveCacheTargetApps(cleanGoal)
+            if (targets.isEmpty()) {
+                val msg = "ক্যাশ ক্লিয়ার করার জন্য কোনো অ্যাপ খুঁজে পাওয়া যায়নি।"
+                _state.value = AutomationState(isRunning = false, goal = cleanGoal, narration = msg)
+                onComplete(msg)
+                return@launch
+            }
+
+            val logs = mutableListOf("ক্যাশ ক্লিয়ার শুরু করছি (${targets.size}টি অ্যাপ চেক হবে)...")
+            var clearedCount = 0
+            var zeroCount = 0
+            var unsupportedStreak = 0
+
+            _state.value = AutomationState(
+                isRunning = true,
+                goal = cleanGoal,
+                currentStep = 0,
+                maxSteps = targets.size,
+                narration = logs.first(),
+                logs = logs.toList()
+            )
+
+            for ((index, app) in targets.withIndex()) {
+                val step = index + 1
+                val statusMsg = "${app.label} এর ক্যাশ চেক করছি ($step/${targets.size})..."
+                _state.value = _state.value.copy(
+                    currentStep = step,
+                    narration = statusMsg
+                )
+
+                val outcome = service.clearSingleAppCacheNatively(app.packageName)
+                when (outcome) {
+                    CacheClearOutcome.CLEARED -> {
+                        clearedCount++
+                        unsupportedStreak = 0
+                        logs.add("✓ ${app.label}: ক্যাশ ক্লিয়ার হয়েছে")
+                    }
+                    CacheClearOutcome.ALREADY_ZERO -> {
+                        zeroCount++
+                        unsupportedStreak = 0
+                        logs.add("• ${app.label}: আগে থেকেই ০ B")
+                    }
+                    CacheClearOutcome.UNSUPPORTED_UI -> {
+                        unsupportedStreak++
+                        logs.add("! ${app.label}: সেটিংস মেনু পাওয়া যায়নি")
+                    }
+                }
+                _state.value = _state.value.copy(logs = logs.takeLast(20))
+
+                // If OEM Settings has an unknown layout on the first 3 apps and API key exists, fall back to Vision loop
+                if (clearedCount == 0 && zeroCount == 0 && unsupportedStreak >= 3 && apiKey.isNotBlank()) {
+                    launchVisionAutomationLoop(
+                        service = service,
+                        cleanGoal = cleanGoal,
+                        effectiveGoal = cleanGoal,
+                        initialDelayMs = 200L,
+                        maxSteps = 50,
+                        initialLog = "ভিজ্যুয়াল এজেন্ট দিয়ে ক্যাশ ক্লিয়ার চেষ্টা করছি...",
+                        apiKey = apiKey,
+                        model = model,
+                        onComplete = onComplete
+                    )
+                    return@launch
+                }
+            }
+
+            // Return nicely to Mira app after finishing batch cache cleanup
+            runCatching {
+                context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }?.let { context.startActivity(it) }
+            }
+
+            val finalMsg = when {
+                targets.size == 1 && clearedCount == 1 -> "${targets.first().label} এর ক্যাশ ক্লিয়ার করে দিয়েছি!"
+                targets.size == 1 && zeroCount == 1 -> "${targets.first().label} এর ক্যাশ আগে থেকেই ০ B ছিল।"
+                else -> "মোট ${clearedCount}টি অ্যাপের ক্যাশ ক্লিয়ার করেছি! (${targets.size}টি অ্যাপ চেক সম্পন্ন)"
+            }
+            _state.value = _state.value.copy(
+                isRunning = false,
+                narration = finalMsg,
+                logs = logs.takeLast(20)
+            )
+            onComplete(finalMsg)
+        }
+    }
+
+    private fun launchVisionAutomationLoop(
+        service: MiraAccessibilityService,
+        cleanGoal: String,
+        effectiveGoal: String,
+        initialDelayMs: Long,
+        maxSteps: Int,
+        initialLog: String,
+        apiKey: String,
+        model: String,
+        onComplete: (String) -> Unit
+    ) {
         activeJob?.cancel()
         activeJob = scope.launch {
             val stepHistory = mutableListOf<String>()
@@ -202,12 +336,12 @@ object MiraAutomationRunner {
                         if (!launched) {
                             stepHistory.add("Failed to launch '${plan.text}'. Try exact label/package from INSTALLED APPS.")
                         }
-                        delay(1500)
+                        delay(1150)
                     }
 
                     "open_settings_section" -> {
                         service.openSettingsSection(plan.text)
-                        delay(1400)
+                        delay(1000)
                     }
 
                     "tap" -> {
@@ -218,7 +352,7 @@ object MiraAutomationRunner {
                         if (!tapped) {
                             stepHistory.add("Tap at ($tx,$ty) had no effect.")
                         }
-                        delay(850)
+                        delay(600)
                     }
 
                     "long_press" -> {
@@ -226,27 +360,27 @@ object MiraAutomationRunner {
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
                         service.performLongPressAwait(tx, ty)
-                        delay(900)
+                        delay(650)
                     }
 
                     "scroll_down" -> {
                         service.performReliableScroll(ScrollDirection.DOWN)
-                        delay(750)
+                        delay(520)
                     }
 
                     "scroll_up" -> {
                         service.performReliableScroll(ScrollDirection.UP)
-                        delay(750)
+                        delay(520)
                     }
 
                     "swipe_left" -> {
                         service.performReliableScroll(ScrollDirection.LEFT)
-                        delay(750)
+                        delay(520)
                     }
 
                     "swipe_right" -> {
                         service.performReliableScroll(ScrollDirection.RIGHT)
-                        delay(750)
+                        delay(520)
                     }
 
                     "type_text" -> {
@@ -254,25 +388,25 @@ object MiraAutomationRunner {
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
                         service.performTypeTextAwait(tx, ty, plan.text)
-                        delay(950)
+                        delay(700)
                     }
 
                     "back" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        delay(850)
+                        delay(600)
                     }
 
                     "home" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                        delay(950)
+                        delay(700)
                     }
 
                     "recents" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                        delay(950)
+                        delay(700)
                     }
 
-                    else -> delay(950)
+                    else -> delay(650)
                 }
             }
 

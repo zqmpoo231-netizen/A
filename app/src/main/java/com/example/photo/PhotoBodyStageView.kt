@@ -257,7 +257,7 @@ private fun drawPhotoMeshLayer(
     val dstW = imgW * scale
     val dstH = imgH * scale
 
-    // Frame face cleanly below top HUD bar while avoiding empty borders
+    // Frame face cleanly below top HUD bar while keeping edge-to-edge coverage
     val dstLeft = if (rig.hasFace && dstW > canvasW) {
         val desiredFaceScreenX = canvasW * 0.5f
         (desiredFaceScreenX - rig.faceCenterX * dstW).coerceIn(canvasW - dstW, 0f)
@@ -265,13 +265,35 @@ private fun drawPhotoMeshLayer(
         (canvasW - dstW) * 0.5f
     }
 
+    val headerClearanceY = canvasH * 0.145f
+    val maxDownShift = canvasH * 0.125f
+
     val dstTop = if (isVeryWide) {
         (canvasH * 0.44f - dstH * 0.5f).coerceIn(canvasH * 0.10f, canvasH - dstH)
-    } else if (rig.hasFace && dstH > canvasH) {
-        val desiredFaceScreenY = canvasH * 0.30f
-        (desiredFaceScreenY - rig.faceCenterY * dstH).coerceIn(canvasH - dstH, 0f)
+    } else if (rig.hasFace) {
+        val desiredFaceScreenY = maxOf(
+            canvasH * 0.33f,
+            headerClearanceY + rig.faceHeight * 0.58f * dstH
+        )
+        val idealTop = desiredFaceScreenY - rig.faceCenterY * dstH
+        val minTop = (canvasH - dstH).coerceAtMost(0f)
+        idealTop.coerceIn(minTop, maxDownShift)
     } else {
-        (canvasH - dstH) * 0.5f
+        // Slightly bias unanalyzed portraits down a touch so heads aren't buried behind status bar
+        val centered = (canvasH - dstH) * 0.5f
+        centered.coerceIn((canvasH - dstH).coerceAtMost(0f), canvasH * 0.06f)
+    }
+
+    // Draw soft ambient backdrop behind any exposed edge when top/bottom shifts for face clearance
+    if (!isVeryWide && (dstTop > 0.5f || dstTop + dstH < canvasH - 0.5f)) {
+        val bgScale = maxOf(canvasW / imgW, canvasH / imgH) * 1.12f
+        val bgW = imgW * bgScale
+        val bgH = imgH * bgScale
+        val bgLeft = (canvasW - bgW) * 0.5f
+        val bgTop = (canvasH - bgH) * 0.45f
+        bgPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
+        nativeCanvas.drawBitmap(bitmap, null, RectF(bgLeft, bgTop, bgLeft + bgW, bgTop + bgH), bgPaint)
+        nativeCanvas.drawRect(0f, 0f, canvasW, canvasH, dimPaint)
     }
 
     populateDeformedMesh(

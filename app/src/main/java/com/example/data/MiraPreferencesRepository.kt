@@ -112,9 +112,12 @@ class MiraPreferencesRepository(private val context: Context) {
             sweetVoice = MiraSweetVoice.fromApiName(prefs[Keys.SWEET_VOICE]),
             voiceFilter = MiraVoiceFilter.fromId(prefs[Keys.VOICE_FILTER]),
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            selectedModel = prefs[Keys.SELECTED_MODEL] ?: "auto",
-            resolvedChatModel = prefs[Keys.RESOLVED_CHAT_MODEL] ?: "",
-            resolvedLiveModel = prefs[Keys.RESOLVED_LIVE_MODEL] ?: ""
+            selectedModel = (prefs[Keys.SELECTED_MODEL] ?: "auto")
+                .let { if (it.contains("2.0-flash", ignoreCase = true)) "auto" else it },
+            resolvedChatModel = (prefs[Keys.RESOLVED_CHAT_MODEL] ?: "")
+                .let { if (it.contains("2.0-flash", ignoreCase = true)) "" else it },
+            resolvedLiveModel = (prefs[Keys.RESOLVED_LIVE_MODEL] ?: "")
+                .let { if (it.contains("2.0-flash", ignoreCase = true)) "" else it }
         )
     }
 
@@ -203,8 +206,12 @@ class MiraPreferencesRepository(private val context: Context) {
 
     suspend fun saveResolvedModels(chatModel: String, liveModel: String) {
         context.miraDataStore.edit { prefs ->
-            if (chatModel.isNotBlank()) prefs[Keys.RESOLVED_CHAT_MODEL] = chatModel
-            if (liveModel.isNotBlank()) prefs[Keys.RESOLVED_LIVE_MODEL] = liveModel
+            if (chatModel.isNotBlank() && !chatModel.contains("2.0-flash", ignoreCase = true)) {
+                prefs[Keys.RESOLVED_CHAT_MODEL] = chatModel
+            }
+            if (liveModel.isNotBlank() && !liveModel.contains("2.0-flash", ignoreCase = true)) {
+                prefs[Keys.RESOLVED_LIVE_MODEL] = liveModel
+            }
         }
     }
 
