@@ -29,10 +29,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -481,7 +480,7 @@ private fun LiaFloatingBottomNav(
                     onClick = { onNavigate(MiraRoutes.STAGE) }
                 )
                 BottomNavTab(
-                    icon = Icons.AutoMirrored.Rounded.Chat,
+                    icon = MiraIcons.Chat,
                     label = "Chat",
                     selected = currentRoute == MiraRoutes.CHAT,
                     tag = "nav_chat",
@@ -489,7 +488,7 @@ private fun LiaFloatingBottomNav(
                 )
                 Spacer(modifier = Modifier.width(62.dp))
                 BottomNavTab(
-                    icon = Icons.Rounded.History,
+                    icon = MiraIcons.History,
                     label = "History",
                     selected = currentRoute == MiraRoutes.HISTORY,
                     tag = "nav_history",

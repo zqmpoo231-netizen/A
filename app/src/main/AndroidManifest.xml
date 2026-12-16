@@ -72,6 +72,10 @@
                 android:value="Floating interactive AI orb overlay for hands-free voice and phone tasks" />
         </service>
 
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="face" />
+
     </application>
 
 </manifest>

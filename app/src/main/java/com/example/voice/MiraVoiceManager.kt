@@ -430,11 +430,15 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
             return
         }
         stopSpeaking()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startListening(languageTag, onResult, onError) }
+            return
+        }
         applyAudioRouting(_isEarpieceActive.value)
         onFinalResultCallback = onResult
         onErrorCallback = onError
 
-        speechRecognizer?.destroy()
+        runCatching { speechRecognizer?.destroy() }
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
@@ -501,7 +505,11 @@ class MiraVoiceManager(private val context: Context) : SensorEventListener {
     fun stopListening() {
         _isListening.value = false
         _micLevel.value = 0f
-        speechRecognizer?.stopListening()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { runCatching { speechRecognizer?.stopListening() } }
+        } else {
+            runCatching { speechRecognizer?.stopListening() }
+        }
     }
 
     fun release() {

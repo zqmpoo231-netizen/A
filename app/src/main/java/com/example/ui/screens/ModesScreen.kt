@@ -25,11 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Tune
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -205,7 +203,7 @@ fun ModesScreen(
             ModeCard(
                 title = "Custom Mode (কাস্টম মোড)",
                 subtitle = "আপনার নাম, সম্পর্ক এবং সম্পূর্ণ নিজস্ব প্রম্পট অনুযায়ী চলবে",
-                icon = Icons.Rounded.Tune,
+                icon = MiraIcons.Tune,
                 accentColor = LuminousCyan,
                 isSelected = config.selectedMode == MiraMode.CUSTOM_MODE,
                 tag = "mode_card_custom",
@@ -291,7 +289,7 @@ fun ModesScreen(
                                 .height(50.dp)
                                 .testTag("save_custom_mode_button")
                         ) {
-                            Icon(imageVector = Icons.Rounded.Save, contentDescription = null)
+                            Icon(imageVector = MiraIcons.Save, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("কাস্টম প্রোফাইল সেভ করুন", fontWeight = FontWeight.Bold)
                         }
@@ -320,7 +318,7 @@ fun ModesScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.EditNote,
+                                imageVector = MiraIcons.EditNote,
                                 contentDescription = null,
                                 tint = LiaGlowViolet
                             )

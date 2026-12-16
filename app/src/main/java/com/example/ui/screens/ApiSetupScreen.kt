@@ -25,12 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -174,7 +169,7 @@ fun ApiSetupScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Key,
+                                imageVector = MiraIcons.Key,
                                 contentDescription = null,
                                 tint = LuminousCyan
                             )
@@ -202,14 +197,14 @@ fun ApiSetupScreen(
                                         modifier = Modifier.testTag("paste_api_key_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.ContentPaste,
+                                            imageVector = MiraIcons.ContentPaste,
                                             contentDescription = "Paste API Key",
                                             tint = LuminousCyan
                                         )
                                     }
                                     IconButton(onClick = { showKey = !showKey }) {
                                         Icon(
-                                            imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            imageVector = if (showKey) MiraIcons.VisibilityOff else MiraIcons.Visibility,
                                             contentDescription = "Toggle key visibility"
                                         )
                                     }
@@ -243,7 +238,7 @@ fun ApiSetupScreen(
                                 .testTag("create_api_key_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.OpenInBrowser,
+                                imageVector = MiraIcons.OpenInBrowser,
                                 contentDescription = null,
                                 tint = VelvetViolet
                             )
@@ -286,7 +281,7 @@ fun ApiSetupScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text("যাচাই করা হচ্ছে...", fontWeight = FontWeight.Bold)
                             } else {
-                                Icon(imageVector = Icons.Rounded.AutoAwesome, contentDescription = null)
+                                Icon(imageVector = MiraIcons.AutoAwesome, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("সেভ করুন ও এগিয়ে যান", fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.width(6.dp))

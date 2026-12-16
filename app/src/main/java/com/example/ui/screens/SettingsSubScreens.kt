@@ -30,23 +30,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Stop
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -192,7 +179,7 @@ fun ConnectionsSubScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, tint = LuminousCyan)
+                    Icon(MiraIcons.Key, contentDescription = null, tint = LuminousCyan)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(text = masked, style = MaterialTheme.typography.bodyLarge)
                 }
@@ -311,7 +298,7 @@ fun VoiceAndLanguageSubScreen(
                         .background(LiaViolet),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White)
+                    Icon(MiraIcons.AutoAwesome, contentDescription = null, tint = Color.White)
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -344,7 +331,7 @@ fun VoiceAndLanguageSubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Language,
+                            imageVector = MiraIcons.Language,
                             contentDescription = null,
                             tint = if (selected) LiaGlowViolet else MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -424,7 +411,7 @@ fun VoiceAndLanguageSubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.GraphicEq,
+                            imageVector = if (selected) Icons.Rounded.CheckCircle else MiraIcons.GraphicEq,
                             contentDescription = null,
                             tint = if (selected) RoseQuartz else MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -456,7 +443,7 @@ fun VoiceAndLanguageSubScreen(
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        imageVector = if (isPreviewing) MiraIcons.Stop else Icons.Rounded.PlayArrow,
                                         contentDescription = "Preview ${voice.apiVoiceName}",
                                         tint = Color.White,
                                         modifier = Modifier.size(22.dp)
@@ -494,7 +481,7 @@ fun VoiceAndLanguageSubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
+                            imageVector = if (selected) Icons.Rounded.CheckCircle else MiraIcons.AutoAwesome,
                             contentDescription = null,
                             tint = if (selected) LuminousCyan else MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -526,7 +513,7 @@ fun VoiceAndLanguageSubScreen(
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        imageVector = if (isPreviewing) MiraIcons.Stop else Icons.Rounded.PlayArrow,
                                         contentDescription = "Preview filter ${filter.id}",
                                         tint = if (isPreviewing) ObsidianNight else Color.White,
                                         modifier = Modifier.size(22.dp)
@@ -644,7 +631,7 @@ fun LookAndFeelSubScreen(
             MiraThemeStyle.entries.forEach { style ->
                 val selected = config.themeStyle == style
                 SelectableRow(
-                    icon = Icons.Rounded.Palette,
+                    icon = MiraIcons.Palette,
                     label = style.title,
                     selected = selected,
                     onClick = { onSetThemeStyle(style) }
@@ -656,7 +643,7 @@ fun LookAndFeelSubScreen(
             MiraOrbStyle.entries.forEach { style ->
                 val selected = config.orbStyle == style
                 SelectableRow(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = MiraIcons.AutoAwesome,
                     label = style.title,
                     selected = selected,
                     onClick = { onSetOrbStyle(style) }
@@ -672,7 +659,7 @@ fun LookAndFeelSubScreen(
             )
 
             SelectableRow(
-                icon = Icons.Rounded.AutoAwesome,
+                icon = MiraIcons.AutoAwesome,
                 label = "Aurora Orb (No Photo)",
                 selected = config.isOrbOnlyMode,
                 onClick = { onSetUseOrbOnly(true) }
@@ -680,7 +667,7 @@ fun LookAndFeelSubScreen(
 
             if (config.importedPhotos.isNotEmpty()) {
                 SelectableRow(
-                    icon = Icons.Rounded.Collections,
+                    icon = MiraIcons.Collections,
                     label = "AI Photo Body Mode (${config.importedPhotos.size}টি ছবি)",
                     selected = !config.isOrbOnlyMode,
                     onClick = { onSetUseOrbOnly(false) }
@@ -703,7 +690,7 @@ fun LookAndFeelSubScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (isActivePhoto) Icons.Rounded.CheckCircle else Icons.Rounded.Collections,
+                                imageVector = if (isActivePhoto) Icons.Rounded.CheckCircle else MiraIcons.Collections,
                                 contentDescription = null,
                                 tint = if (isActivePhoto) SuccessMint else LuminousCyan
                             )
@@ -738,7 +725,7 @@ fun LookAndFeelSubScreen(
                                 onClick = { onDeletePhoto(photo.id) },
                                 modifier = Modifier.testTag("settings_delete_photo_${photo.id}")
                             ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete photo", tint = RoseQuartz)
+                                Icon(MiraIcons.DeleteOutline, contentDescription = "Delete photo", tint = RoseQuartz)
                             }
                         }
                     }
@@ -756,7 +743,7 @@ fun LookAndFeelSubScreen(
                     .fillMaxWidth()
                     .testTag("settings_import_photo_button")
             ) {
-                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = LuminousCyan)
+                Icon(MiraIcons.AddPhotoAlternate, contentDescription = null, tint = LuminousCyan)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("নতুন ছবি যোগ করুন", color = LuminousCyan)
             }
@@ -791,7 +778,7 @@ fun MemorySubScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.Psychology, contentDescription = null, tint = LiaGlowViolet)
+                Icon(MiraIcons.Psychology, contentDescription = null, tint = LiaGlowViolet)
                 Text(
                     text = "আপনার কথা, পছন্দ ও আগের আড্ডা অটোমেটিক মনে থাকে।",
                     style = MaterialTheme.typography.bodySmall,
@@ -851,7 +838,7 @@ fun MemorySubScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(onClick = { onDeleteMemoryFact(fact.id) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = RoseQuartz)
+                                Icon(MiraIcons.DeleteOutline, contentDescription = "Delete", tint = RoseQuartz)
                             }
                         }
                     }
@@ -885,7 +872,7 @@ fun PhoneControlSubScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.AccessibilityNew,
+                        imageVector = MiraIcons.AccessibilityNew,
                         contentDescription = null,
                         tint = if (isAccessibilityConnected) SuccessMint else RoseQuartz
                     )
@@ -928,7 +915,7 @@ fun PhoneControlSubScreen(
                         .weight(1f)
                         .testTag("settings_orb_toggle")
                 ) {
-                    Icon(Icons.Rounded.BubbleChart, contentDescription = null)
+                    Icon(MiraIcons.BubbleChart, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (isOrbRunning) "Orb বন্ধ" else "Floating Orb")
                 }
@@ -938,7 +925,7 @@ fun PhoneControlSubScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Security, contentDescription = null)
+                    Icon(MiraIcons.Security, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Permissions")
                 }

@@ -24,10 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.StopCircle
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -110,7 +107,7 @@ fun ChatScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = MiraIcons.AutoAwesome,
                                 contentDescription = null,
                                 tint = LiaGlowViolet,
                                 modifier = Modifier.size(20.dp)
@@ -135,7 +132,7 @@ fun ChatScreen(
                     if (isSpeaking) {
                         IconButton(onClick = onStopSpeaking) {
                             Icon(
-                                imageVector = Icons.Rounded.StopCircle,
+                                imageVector = MiraIcons.StopCircle,
                                 contentDescription = "Stop speaking",
                                 tint = WarningAmber
                             )
@@ -147,7 +144,7 @@ fun ChatScreen(
                             modifier = Modifier.testTag("chat_clear_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteSweep,
+                                imageVector = MiraIcons.DeleteSweep,
                                 contentDescription = "Clear chat",
                                 tint = RoseQuartz
                             )
@@ -171,7 +168,7 @@ fun ChatScreen(
                     modifier = Modifier.padding(32.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = MiraIcons.AutoAwesome,
                         contentDescription = null,
                         tint = LiaGlowViolet,
                         modifier = Modifier.size(44.dp)
@@ -220,7 +217,7 @@ fun ChatScreen(
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Public,
+                                                imageVector = MiraIcons.Public,
                                                 contentDescription = null,
                                                 tint = LuminousCyan,
                                                 modifier = Modifier.size(12.dp)

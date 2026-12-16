@@ -9,8 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cameraswitch
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -90,7 +89,7 @@ fun CameraPreviewBox(
         ) {
             IconButton(onClick = { useFrontCamera = !useFrontCamera }) {
                 Icon(
-                    imageVector = Icons.Rounded.Cameraswitch,
+                    imageVector = MiraIcons.Cameraswitch,
                     contentDescription = "Switch camera",
                     tint = Color.White
                 )

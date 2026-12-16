@@ -19,10 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Search
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -159,7 +157,7 @@ fun HistoryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Psychology,
+                                    imageVector = MiraIcons.Psychology,
                                     contentDescription = null,
                                     tint = LuminousCyan,
                                     modifier = Modifier.size(18.dp)
@@ -172,10 +170,10 @@ fun HistoryScreen(
                                 )
                                 IconButton(
                                     onClick = { onDeleteMemory(fact.id) },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        imageVector = MiraIcons.DeleteOutline,
                                         contentDescription = "Delete memory",
                                         tint = RoseQuartz,
                                         modifier = Modifier.size(18.dp)
@@ -205,7 +203,7 @@ fun HistoryScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    imageVector = Icons.Rounded.History,
+                                    imageVector = MiraIcons.History,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(40.dp)

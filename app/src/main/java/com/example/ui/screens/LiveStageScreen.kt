@@ -34,25 +34,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BubbleChart
-import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.StopCircle
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VideocamOff
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -314,7 +300,7 @@ fun LiveStageScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = MiraIcons.AutoAwesome,
                             contentDescription = null,
                             tint = modeAccent,
                             modifier = Modifier.size(14.dp)
@@ -363,7 +349,7 @@ fun LiveStageScreen(
                             .testTag("open_stage_tools_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Tune,
+                            imageVector = MiraIcons.Tune,
                             contentDescription = "Photo Library and Stage Tools",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
@@ -457,7 +443,7 @@ fun LiveStageScreen(
                             modifier = Modifier.testTag("stop_automation_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.StopCircle,
+                                imageVector = MiraIcons.StopCircle,
                                 contentDescription = "Stop phone task",
                                 tint = ErrorCoral
                             )
@@ -550,7 +536,7 @@ fun LiveStageScreen(
                                 .testTag("mute_live_call_button")
                         ) {
                             Icon(
-                                imageVector = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                imageVector = if (isMicMuted) MiraIcons.MicOff else MiraIcons.Mic,
                                 contentDescription = if (isMicMuted) "Unmute microphone" else "Mute microphone",
                                 tint = if (isMicMuted) WarningAmber else Color.White
                             )
@@ -568,7 +554,7 @@ fun LiveStageScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.CallEnd,
+                                imageVector = MiraIcons.CallEnd,
                                 contentDescription = "End live call",
                                 tint = Color.White,
                                 modifier = Modifier.size(28.dp)
@@ -589,7 +575,7 @@ fun LiveStageScreen(
                                 .testTag("toggle_earpiece_button")
                         ) {
                             Icon(
-                                imageVector = if (isEarpieceActive) Icons.Rounded.Hearing else Icons.AutoMirrored.Rounded.VolumeUp,
+                                imageVector = if (isEarpieceActive) MiraIcons.Hearing else MiraIcons.VolumeUp,
                                 contentDescription = if (isEarpieceActive) "Switch to loudspeaker" else "Switch to earpiece",
                                 tint = if (isEarpieceActive) SuccessMint else Color.White
                             )
@@ -610,7 +596,7 @@ fun LiveStageScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = MiraIcons.AutoAwesome,
                             contentDescription = null,
                             tint = LiaGlowViolet,
                             modifier = Modifier.size(18.dp)
@@ -673,14 +659,14 @@ fun LiveStageScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
                     QuickStageChip(
-                        icon = Icons.AutoMirrored.Rounded.Chat,
+                        icon = MiraIcons.Chat,
                         label = if (isHindi) "चैट" else "চ্যাট",
                         active = false,
                         tag = "quick_chat_chip",
                         onClick = onNavigateToChat
                     )
                     QuickStageChip(
-                        icon = if (config.importedPhotos.isEmpty()) Icons.Rounded.AddPhotoAlternate else Icons.Rounded.Collections,
+                        icon = if (config.importedPhotos.isEmpty()) MiraIcons.AddPhotoAlternate else MiraIcons.Collections,
                         label = when {
                             config.importedPhotos.isEmpty() -> if (isHindi) "फोटो जोड़ें" else "ছবি যোগ"
                             else -> if (isHindi) "${config.importedPhotos.size} फोटो" else "${config.importedPhotos.size}টি ছবি"
@@ -690,7 +676,7 @@ fun LiveStageScreen(
                         onClick = { showStageToolsSheet = true }
                     )
                     QuickStageChip(
-                        icon = if (cameraVisionEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                        icon = if (cameraVisionEnabled) MiraIcons.Videocam else MiraIcons.VideocamOff,
                         label = if (isHindi) "कैमरा" else "ক্যামেরা",
                         active = cameraVisionEnabled,
                         tag = "toggle_camera_button",
@@ -775,7 +761,7 @@ fun LiveStageScreen(
                             .weight(1f)
                             .testTag("import_photo_button")
                     ) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = LuminousCyan)
+                        Icon(MiraIcons.AddPhotoAlternate, contentDescription = null, tint = LuminousCyan)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (isHindi) "फोटो जोड़ें" else "ছবি যোগ করুন",
@@ -795,7 +781,7 @@ fun LiveStageScreen(
                                 .weight(1f)
                                 .testTag("toggle_orb_photo_mode_button")
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoseQuartz)
+                            Icon(MiraIcons.AutoAwesome, contentDescription = null, tint = RoseQuartz)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (config.useOrbOnly) "ফটো বডি চালু" else "Aurora Orb",
@@ -851,7 +837,7 @@ fun LiveStageScreen(
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
-                                            Icon(Icons.Rounded.Collections, contentDescription = null, tint = LuminousCyan)
+                                            Icon(MiraIcons.Collections, contentDescription = null, tint = LuminousCyan)
                                         }
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
@@ -908,7 +894,7 @@ fun LiveStageScreen(
                                         modifier = Modifier.testTag("delete_photo_${photo.id}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            imageVector = MiraIcons.DeleteOutline,
                                             contentDescription = "Delete photo",
                                             tint = RoseQuartz,
                                             modifier = Modifier.size(18.dp)
@@ -941,7 +927,7 @@ fun LiveStageScreen(
                         .fillMaxWidth()
                         .testTag("toggle_orb_button")
                 ) {
-                    Icon(Icons.Rounded.BubbleChart, contentDescription = null, tint = LiaGlowViolet)
+                    Icon(MiraIcons.BubbleChart, contentDescription = null, tint = LiaGlowViolet)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (isOrbRunning) "Floating Orb বন্ধ" else "Floating Orb চালু")
                 }

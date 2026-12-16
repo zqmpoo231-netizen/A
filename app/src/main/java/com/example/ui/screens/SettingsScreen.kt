@@ -21,14 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.Tune
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,13 +95,13 @@ fun SettingsScreen(
 
             // AI SETTINGS
             SettingsGroupHeader(
-                icon = Icons.Rounded.AutoAwesome,
+                icon = MiraIcons.AutoAwesome,
                 title = "AI SETTINGS",
                 subtitle = if (isHindi) "अपने AI को सेट करें" else "আপনার AI সেটআপ"
             )
             SettingsGroupedCard {
                 SettingsRowItem(
-                    icon = Icons.Rounded.Key,
+                    icon = MiraIcons.Key,
                     title = "Connections",
                     subtitle = if (hasKey) "Gemini API Key & Models" else "Gemini API Key যোগ করুন",
                     badgeText = if (hasKey) "Connected" else "Add a key",
@@ -117,7 +111,7 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 SettingsRowItem(
-                    icon = Icons.Rounded.RecordVoiceOver,
+                    icon = MiraIcons.RecordVoiceOver,
                     title = "Voice & language",
                     subtitle = "${config.sweetVoice.apiVoiceName} • ${config.voiceFilter.title.substringBefore(" (")} • ${config.selectedLanguage.nativeLabel}",
                     tag = "settings_row_voice_lang",
@@ -125,7 +119,7 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 SettingsRowItem(
-                    icon = Icons.Rounded.Forum,
+                    icon = MiraIcons.Forum,
                     title = "Chats & memory",
                     subtitle = "$messageCount মেসেজ • ${memoryFacts.size} সেভড মেমোরি",
                     tag = "settings_row_memory",
@@ -135,13 +129,13 @@ fun SettingsScreen(
 
             // APP SETTINGS
             SettingsGroupHeader(
-                icon = Icons.Rounded.Tune,
+                icon = MiraIcons.Tune,
                 title = "APP SETTINGS",
                 subtitle = if (isHindi) "लुक और फ़ोन कंट्रोल" else "অ্যাপ লুক ও অটোমেশন"
             )
             SettingsGroupedCard {
                 SettingsRowItem(
-                    icon = Icons.Rounded.Palette,
+                    icon = MiraIcons.Palette,
                     title = "Look & feel",
                     subtitle = "${config.themeStyle.title} • ${config.orbStyle.title}",
                     tag = "settings_row_look_feel",
@@ -149,7 +143,7 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 SettingsRowItem(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = MiraIcons.AutoAwesome,
                     title = "Personalities & modes",
                     subtitle = config.selectedMode.title,
                     tag = "settings_row_modes",
@@ -157,7 +151,7 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 SettingsRowItem(
-                    icon = Icons.Rounded.PhoneAndroid,
+                    icon = MiraIcons.PhoneAndroid,
                     title = "Phone control",
                     subtitle = when {
                         isAccessibilityConnected && isOrbRunning -> "Device Agent ও Orb চালু"

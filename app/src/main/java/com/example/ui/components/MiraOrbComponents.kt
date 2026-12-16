@@ -17,11 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material3.Icon
+import com.example.ui.theme.MiraIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -285,14 +282,14 @@ fun HeroAuroraOrb(
         // Subtle center icon indicator (mic / waveform / muted)
         if (isMuted || isActive) {
             Icon(
-                imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
+                imageVector = if (isMuted) MiraIcons.MicOff else MiraIcons.GraphicEq,
                 contentDescription = if (isMuted) "Mic muted" else "Mira live voice",
                 tint = if (isMuted) WarmGold else Color.White.copy(alpha = 0.88f),
                 modifier = Modifier.size(48.dp)
             )
         } else {
             Icon(
-                imageVector = Icons.Rounded.Mic,
+                imageVector = MiraIcons.Mic,
                 contentDescription = "Tap orb to talk to Mira",
                 tint = Color.White.copy(alpha = 0.72f),
                 modifier = Modifier.size(40.dp)
@@ -406,9 +403,9 @@ fun GlowingMicOrb(
         ) {
             Icon(
                 imageVector = when {
-                    isMuted -> Icons.Rounded.MicOff
-                    isActive -> Icons.Rounded.GraphicEq
-                    else -> Icons.Rounded.Mic
+                    isMuted -> MiraIcons.MicOff
+                    isActive -> MiraIcons.GraphicEq
+                    else -> MiraIcons.Mic
                 },
                 contentDescription = if (isActive) "Live call active" else "Tap to start live call",
                 tint = if (isMuted) Color(0xFFFFBE55) else Color.White,

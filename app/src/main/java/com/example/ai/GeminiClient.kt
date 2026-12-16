@@ -62,9 +62,9 @@ class GeminiClient {
         .build()
 
     private val fastTtsClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(14, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -972,7 +972,7 @@ Rules:
         modelId: String,
         text: String,
         voiceName: String
-    ): ByteArray? = withTimeoutOrNull(4500L) {
+    ): ByteArray? = withTimeoutOrNull(7500L) {
         val deferred = CompletableDeferred<ByteArray?>()
         val pcmBuffer = ByteArrayOutputStream()
         val wsUrl =

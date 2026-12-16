@@ -492,10 +492,13 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             },
-            onError = { _ ->
-                if (_isContinuousFallbackCall.value) {
+            onError = { errMsg ->
+                if (errMsg.contains("পারমিশন") || errMsg.contains("unavailable", ignoreCase = true)) {
+                    _isContinuousFallbackCall.value = false
+                    _statusBanner.value = errMsg
+                } else if (_isContinuousFallbackCall.value) {
                     viewModelScope.launch {
-                        delay(500)
+                        delay(450)
                         if (_isContinuousFallbackCall.value) startContinuousFallbackTurn()
                     }
                 }
@@ -946,7 +949,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     apiKey = cfg.apiKey,
                     text = spokenText,
                     voiceName = cfg.sweetVoice.apiVoiceName,
-                    allowSlowLiveFallback = false
+                    allowSlowLiveFallback = true
                 ).getOrNull()
             } else null
 
@@ -964,6 +967,9 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     pitch = cfg.voicePitch,
                     speed = cfg.voiceSpeed,
                     languageTag = cfg.selectedLanguage.bcp47,
+                    onError = { errMsg ->
+                        _statusBanner.value = errMsg
+                    },
                     onDone = onDone
                 )
             }

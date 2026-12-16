@@ -29,12 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.NotificationsActive
+import com.example.ui.theme.MiraIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -149,7 +145,7 @@ fun PermissionsScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 PermissionRowCard(
-                    icon = Icons.Rounded.Mic,
+                    icon = MiraIcons.Mic,
                     title = "Microphone (মাইক্রোফোন)",
                     description = "লাইভ ভয়েস কল ও বাংলা/ইংরেজি কথা শোনার জন্য",
                     isGranted = micGranted,
@@ -159,7 +155,7 @@ fun PermissionsScreen(
                 )
 
                 PermissionRowCard(
-                    icon = Icons.Rounded.CameraAlt,
+                    icon = MiraIcons.CameraAlt,
                     title = "Camera (ক্যামেরা)",
                     description = "লাইভ কলের সময় মিরা যেন আপনার আশেপাশে দেখতে পায়",
                     isGranted = camGranted,
@@ -169,7 +165,7 @@ fun PermissionsScreen(
                 )
 
                 PermissionRowCard(
-                    icon = Icons.Rounded.Layers,
+                    icon = MiraIcons.Layers,
                     title = "Floating Orb (Display Over Apps)",
                     description = "স্ক্রিনের যেকোনো জায়গায় সরানো যায় এমন অরব রাখার জন্য",
                     isGranted = overlayGranted,
@@ -185,7 +181,7 @@ fun PermissionsScreen(
                 )
 
                 PermissionRowCard(
-                    icon = Icons.Rounded.AccessibilityNew,
+                    icon = MiraIcons.AccessibilityNew,
                     title = "Accessibility (ফোন কন্ট্রোল)",
                     description = "অ্যাপ খোলা, স্ক্রল করা ও স্ক্রিন দেখে বড় কাজ সম্পন্ন করার জন্য",
                     isGranted = isAccessibilityConnected,
@@ -198,7 +194,7 @@ fun PermissionsScreen(
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     PermissionRowCard(
-                        icon = Icons.Rounded.NotificationsActive,
+                        icon = MiraIcons.NotificationsActive,
                         title = "Notifications (নোটিফিকেশন)",
                         description = "ব্যাকগ্রাউন্ড অরব সার্ভিস সচল রাখার জন্য",
                         isGranted = notifGranted,
