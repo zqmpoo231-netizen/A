@@ -32,6 +32,7 @@ import com.example.overlay.MiraOrbService
 import com.example.photo.PhotoRigAnalyzer
 import com.example.voice.MiraVoiceManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -413,21 +414,23 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         _isContinuousFallbackCall.value = false
 
         viewModelScope.launch {
-            val forceModelRefresh = cfg.resolvedChatModel.contains("2.0-flash", true) ||
-                cfg.resolvedLiveModel.contains("2.0-flash", true)
-            val discovered = gemini.discoverModels(cfg.apiKey, forceRefresh = forceModelRefresh).getOrNull()
-            if (discovered != null) {
-                repo.saveResolvedModels(
-                    chatModel = discovered.chatModels.firstOrNull().orEmpty(),
-                    liveModel = discovered.liveModels.firstOrNull().orEmpty()
-                )
+            val savedLive = cfg.resolvedLiveModel.takeIf {
+                it.isNotBlank() && !it.contains("2.0-flash", ignoreCase = true)
             }
+            val discovered = if (savedLive == null) {
+                val forceModelRefresh = cfg.resolvedChatModel.contains("2.0-flash", true) ||
+                    cfg.resolvedLiveModel.contains("2.0-flash", true)
+                gemini.discoverModels(cfg.apiKey, forceRefresh = forceModelRefresh).getOrNull()?.also { d ->
+                    repo.saveResolvedModels(
+                        chatModel = d.chatModels.firstOrNull().orEmpty(),
+                        liveModel = d.liveModels.firstOrNull().orEmpty()
+                    )
+                }
+            } else null
 
             val preferredLive = buildList {
+                savedLive?.let { add(it) }
                 discovered?.liveModels?.let { addAll(it) }
-                if (cfg.resolvedLiveModel.isNotBlank() && !cfg.resolvedLiveModel.contains("2.0-flash", true)) {
-                    add(cfg.resolvedLiveModel)
-                }
             }.distinct()
 
             val systemPrompt = SystemPrompts.buildConversationSystemPrompt(
@@ -498,7 +501,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     _statusBanner.value = errMsg
                 } else if (_isContinuousFallbackCall.value) {
                     viewModelScope.launch {
-                        delay(450)
+                        delay(150)
                         if (_isContinuousFallbackCall.value) startContinuousFallbackTurn()
                     }
                 }
@@ -599,7 +602,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                         speakWithSweetFallback(cfg, spokenText) {
                             if (continueLoopAfterSpeak && _isContinuousFallbackCall.value) {
                                 viewModelScope.launch {
-                                    delay(220)
+                                    delay(100)
                                     startContinuousFallbackTurn()
                                 }
                             }
@@ -945,12 +948,14 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val ttsPcm = if (cfg.apiKey.isNotBlank()) {
-                gemini.synthesizeSweetSpeech(
-                    apiKey = cfg.apiKey,
-                    text = spokenText,
-                    voiceName = cfg.sweetVoice.apiVoiceName,
-                    allowSlowLiveFallback = true
-                ).getOrNull()
+                withTimeoutOrNull(2800L) {
+                    gemini.synthesizeSweetSpeech(
+                        apiKey = cfg.apiKey,
+                        text = spokenText,
+                        voiceName = cfg.sweetVoice.apiVoiceName,
+                        allowSlowLiveFallback = false
+                    ).getOrNull()
+                }
             } else null
 
             if (ttsPcm != null && ttsPcm.isNotEmpty()) {

@@ -311,7 +311,7 @@ Rules:
         val memoryBlock = if (longTermMemories.isNotEmpty()) {
             buildString {
                 appendLine("\n[LONG-TERM MEMORY — ALWAYS REMEMBER THESE ABOUT THE USER]")
-                longTermMemories.take(30).forEach { m ->
+                longTermMemories.take(15).forEach { m ->
                     appendLine("- ${m.fact}")
                 }
             }
@@ -320,9 +320,9 @@ Rules:
         val recentContextBlock = if (isLiveVoiceCall && recentMessages.isNotEmpty()) {
             buildString {
                 appendLine("\n[RECENT CONVERSATION MEMORY BEFORE THIS CALL]")
-                recentMessages.takeLast(10).forEach { msg ->
+                recentMessages.takeLast(5).forEach { msg ->
                     val speaker = if (msg.isUser) "User" else config.assistantName.ifBlank { "Mira" }
-                    appendLine("$speaker: ${msg.text.take(180)}")
+                    appendLine("$speaker: ${msg.text.take(140)}")
                 }
             }
         } else ""

@@ -156,7 +156,9 @@ class GeminiLiveCallClient(
     // 3 = minimal audio-only
     private var setupFallbackLevel = 0
     private var useLegacyMediaChunks = false
+    private var useLiveThinkingZero = true
     private var reconnectCount = 0
+    private var sessionGeneration = 0
     private val deadLiveModels = HashSet<String>()
 
     fun updateAvailablePhotos(photos: List<ImportedPhotoAsset>, activePhotoId: String?) {
@@ -193,6 +195,7 @@ class GeminiLiveCallClient(
         currentPhotoId = activePhotoId
         setupFallbackLevel = 0
         useLegacyMediaChunks = false
+        useLiveThinkingZero = true
         reconnectCount = 0
 
         candidateModels = (preferredLiveModels + listOf(
@@ -235,35 +238,35 @@ class GeminiLiveCallClient(
         webSocket = null
         runCatching { oldWs?.close(1000, "Switching") }
 
-        lateinit var newSocket: WebSocket
-        newSocket = okHttp.newWebSocket(request, object : WebSocketListener() {
+        val activeGen = ++sessionGeneration
+        val newSocket = okHttp.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                if (activeGen != sessionGeneration || isEndedByUser) return
                 sendSetupMessage(webSocket, modelId)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                if (activeGen != sessionGeneration || isEndedByUser) return
                 handleServerJson(webSocket, text)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                if (activeGen != sessionGeneration || isEndedByUser) return
                 handleServerJson(webSocket, bytes.utf8())
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                if (activeGen != sessionGeneration || isEndedByUser) return
                 handleUnexpectedDisconnect(code, reason)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                if (activeGen != sessionGeneration || isEndedByUser) return
                 handleUnexpectedDisconnect(-1, t.localizedMessage ?: "Network error")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (this@GeminiLiveCallClient.webSocket !== webSocket || isEndedByUser) return
+                if (activeGen != sessionGeneration || isEndedByUser) return
                 handleUnexpectedDisconnect(code, reason)
             }
         })
@@ -286,23 +289,31 @@ class GeminiLiveCallClient(
                 lowerReason.contains("realtimeinput") ||
                 lowerReason.contains("invalid json") ||
                 lowerReason.contains("unknown name")
+            val looksLikeThinkingErr = lowerReason.contains("thinking") ||
+                lowerReason.contains("budget") ||
+                lowerReason.contains("thinkinglevel")
             if (isModelUnavailable) {
                 candidateModels.getOrNull(candidateIndex)?.let { deadLiveModels.add(it) }
                 setupFallbackLevel = 0
                 useLegacyMediaChunks = false
+                useLiveThinkingZero = true
                 candidateIndex++
             } else {
                 when {
+                    useLiveThinkingZero && !setupCompleted && looksLikeThinkingErr -> {
+                        useLiveThinkingZero = false
+                    }
                     !useLegacyMediaChunks && setupCompleted && looksLikeMediaChunkFormatErr -> {
                         useLegacyMediaChunks = true
                     }
                     setupFallbackLevel < 3 -> {
-                        setupFallbackLevel++
+                        setupFallbackLevel = if (setupFallbackLevel == 0) 2 else setupFallbackLevel + 1
                         useLegacyMediaChunks = false
                     }
                     else -> {
                         setupFallbackLevel = 0
                         useLegacyMediaChunks = false
+                        useLiveThinkingZero = true
                         candidateIndex++
                     }
                 }
@@ -324,107 +335,22 @@ class GeminiLiveCallClient(
         }
     }
 
+    internal fun buildSetupPayload(modelId: String): JSONObject = buildSetupPayload(
+        modelId = modelId,
+        voiceName = activeVoiceName,
+        systemPrompt = activeSystemPrompt,
+        useLiveThinkingZero = useLiveThinkingZero,
+        setupFallbackLevel = setupFallbackLevel
+    )
+
     private fun sendSetupMessage(ws: WebSocket, modelId: String) {
-        val setup = JSONObject().apply {
-            put("model", "models/$modelId")
-            put("generationConfig", JSONObject().apply {
-                put("responseModalities", JSONArray().put("AUDIO"))
-                put("temperature", 0.85)
-                put("speechConfig", JSONObject().apply {
-                    put("voiceConfig", JSONObject().apply {
-                        put("prebuiltVoiceConfig", JSONObject().apply {
-                            put("voiceName", activeVoiceName)
-                        })
-                    })
-                })
-            })
-            put("systemInstruction", JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", activeSystemPrompt)))
-            })
-            if (setupFallbackLevel == 0) {
-                // Fast yet natural endpointing VAD so Bengali/Hindi pauses aren't clipped
-                put("realtimeInputConfig", JSONObject().apply {
-                    put("automaticActivityDetection", JSONObject().apply {
-                        put("disabled", false)
-                        put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                        put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                        put("prefixPaddingMs", 150)
-                        put("silenceDurationMs", 550)
-                    })
-                })
-            }
-            if (setupFallbackLevel <= 1) {
-                // In Gemini Live BidiGenerateContent v1beta, AudioTranscriptionConfig must be an empty object {}
-                put("inputAudioTranscription", JSONObject())
-                put("outputAudioTranscription", JSONObject())
-            }
-            if (setupFallbackLevel <= 2) {
-                put("tools", buildToolsJson(includeGoogleSearch = setupFallbackLevel == 0))
-            }
-        }
-        val frame = JSONObject().put("setup", setup)
-        ws.send(frame.toString())
+        ws.send(buildSetupPayload(modelId).toString())
     }
 
-    private fun buildToolsJson(includeGoogleSearch: Boolean): JSONArray {
-        val declarations = JSONArray().apply {
-            put(JSONObject().apply {
-                put("name", "switch_photo_look")
-                put(
-                    "description",
-                    "Switch Mira's active body/outfit look to another uploaded photo by exact photo_id listed in [DYNAMIC PHOTO BODY & OUTFIT REGISTRY]. Never guess IDs."
-                )
-                put("parameters", JSONObject().apply {
-                    put("type", "OBJECT")
-                    put("properties", JSONObject().apply {
-                        put("photo_id", JSONObject().apply {
-                            put("type", "STRING")
-                            put("description", "Exact photo_id from [DYNAMIC PHOTO BODY & OUTFIT REGISTRY]")
-                        })
-                    })
-                    put("required", JSONArray().put("photo_id"))
-                })
-            })
-            put(JSONObject().apply {
-                put("name", "run_phone_task")
-                put(
-                    "description",
-                    "Perform an Android phone automation task requested by the user (opening apps, scrolling up/down, swiping, tapping, going back/home, searching, clearing cache, toggling flashlight/wifi)."
-                )
-                put("parameters", JSONObject().apply {
-                    put("type", "OBJECT")
-                    put("properties", JSONObject().apply {
-                        put("goal", JSONObject().apply {
-                            put("type", "STRING")
-                            put("description", "Clear description of the Android task to execute")
-                        })
-                    })
-                    put("required", JSONArray().put("goal"))
-                })
-            })
-            put(JSONObject().apply {
-                put("name", "save_memory")
-                put("description", "Save an important personal fact, preference, nickname, or promise about the user.")
-                put("parameters", JSONObject().apply {
-                    put("type", "OBJECT")
-                    put("properties", JSONObject().apply {
-                        put("fact", JSONObject().apply {
-                            put("type", "STRING")
-                            put("description", "Concise fact to remember about the user")
-                        })
-                    })
-                    put("required", JSONArray().put("fact"))
-                })
-            })
-        }
+    private fun buildToolsJson(includeGoogleSearch: Boolean): JSONArray =
+        companionBuildToolsJson(activeEnableSearch && includeGoogleSearch)
 
-        val tools = JSONArray()
-        tools.put(JSONObject().put("functionDeclarations", declarations))
-        if (activeEnableSearch && includeGoogleSearch) {
-            tools.put(JSONObject().put("googleSearch", JSONObject()))
-        }
-        return tools
-    }
+    private fun unusedLegacyMarker() = Unit
 
     private fun handleServerJson(ws: WebSocket, raw: String) {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
@@ -441,8 +367,8 @@ class GeminiLiveCallClient(
             _callStatus.value = LiveCallStatus.CONNECTED_LIVE
             initAudioOutput()
             startAudioPlaybackWorker()
-            startMicStreaming()
             sendGreetingTrigger(ws)
+            startMicStreaming()
             startFirstAudioWatchdog()
             return
         }
@@ -545,7 +471,7 @@ class GeminiLiveCallClient(
     private fun startFirstAudioWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
-            delay(8500)
+            delay(4200)
             if (isActive &&
                 !isEndedByUser &&
                 setupCompleted &&
@@ -739,6 +665,7 @@ class GeminiLiveCallClient(
                 }
             }
 
+            delay(280)
             recorder.startRecording()
             val chunk = ByteArray(3200)
             val silenceChunk = ByteArray(3200)
@@ -755,9 +682,11 @@ class GeminiLiveCallClient(
                     if (level > 0.06f) {
                         userSpokeSinceSetup = true
                     }
-                    // When hardware AEC is active, let the full mic stream reach Gemini so user voice is never gated out.
+                    // Gate mild speaker bleed / echo tail during AI playback so VAD never stalls or self-interrupts,
+                    // while keeping threshold low enough for easy barge-in.
                     val hasHwAec = aec != null
-                    val suppressEcho = !hasHwAec && _isAiSpeaking.value && !currentEarpieceMode && level < 0.09f
+                    val echoThreshold = if (hasHwAec) 0.036f else 0.065f
+                    val suppressEcho = _isAiSpeaking.value && !currentEarpieceMode && level < echoThreshold
                     val payloadBytes = if (suppressEcho) silenceChunk else chunk
                     _userMicLevel.value = if (suppressEcho) 0f else level
 
@@ -871,7 +800,7 @@ class GeminiLiveCallClient(
 
                 if (isPrebuffering) {
                     jitterBuffer.write(pcm)
-                    if (jitterBuffer.size() >= 3840) {
+                    if (jitterBuffer.size() >= 1920) {
                         val buffered = jitterBuffer.toByteArray()
                         jitterBuffer.reset()
                         isPrebuffering = false
@@ -1006,6 +935,7 @@ class GeminiLiveCallClient(
 
     fun stopSession() {
         isEndedByUser = true
+        sessionGeneration++
         setupCompleted = false
         receivedAnyAudioFromModel = false
         stopAudioWorkersOnly()
@@ -1062,5 +992,120 @@ class GeminiLiveCallClient(
     fun release() {
         stopSession()
         scope.cancel()
+    }
+
+    companion object {
+        internal fun buildSetupPayload(
+            modelId: String,
+            voiceName: String,
+            systemPrompt: String,
+            useLiveThinkingZero: Boolean = true,
+            setupFallbackLevel: Int = 0
+        ): JSONObject {
+            val setup = JSONObject().apply {
+                put("model", "models/$modelId")
+                put("generationConfig", JSONObject().apply {
+                    put("responseModalities", JSONArray().put("AUDIO"))
+                    put("temperature", 0.85)
+                    put("speechConfig", JSONObject().apply {
+                        put("voiceConfig", JSONObject().apply {
+                            put("prebuiltVoiceConfig", JSONObject().apply {
+                                put("voiceName", voiceName)
+                            })
+                        })
+                    })
+                    if (useLiveThinkingZero) {
+                        val thinkingObj = if (modelId.contains("3.", ignoreCase = true) || modelId.startsWith("gemini-3", ignoreCase = true)) {
+                            JSONObject().put("thinkingLevel", "MINIMAL")
+                        } else {
+                            JSONObject().put("thinkingBudget", 0)
+                        }
+                        put("thinkingConfig", thinkingObj)
+                    }
+                })
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                })
+                if (setupFallbackLevel == 0) {
+                    put("realtimeInputConfig", JSONObject().apply {
+                        put("automaticActivityDetection", JSONObject().apply {
+                            put("disabled", false)
+                            put("startOfSpeechSensitivity", "START_SENSITIVITY_UNSPECIFIED")
+                            put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                            put("prefixPaddingMs", 140)
+                            put("silenceDurationMs", 420)
+                        })
+                    })
+                }
+                if (setupFallbackLevel <= 1) {
+                    put("inputAudioTranscription", JSONObject())
+                    put("outputAudioTranscription", JSONObject())
+                }
+                if (setupFallbackLevel <= 2) {
+                    put("tools", companionBuildToolsJson(includeGoogleSearch = false))
+                }
+            }
+            return JSONObject().put("setup", setup)
+        }
+
+        private fun companionBuildToolsJson(includeGoogleSearch: Boolean): JSONArray {
+            val declarations = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("name", "switch_photo_look")
+                    put(
+                        "description",
+                        "Switch Mira's active body/outfit look to another uploaded photo by exact photo_id listed in [DYNAMIC PHOTO BODY & OUTFIT REGISTRY]. Never guess IDs."
+                    )
+                    put("parameters", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("photo_id", JSONObject().apply {
+                                put("type", "STRING")
+                                put("description", "Exact photo_id from [DYNAMIC PHOTO BODY & OUTFIT REGISTRY]")
+                            })
+                        })
+                        put("required", JSONArray().put("photo_id"))
+                    })
+                })
+                put(JSONObject().apply {
+                    put("name", "run_phone_task")
+                    put(
+                        "description",
+                        "Perform an Android phone automation task requested by the user (opening apps, scrolling up/down, swiping, tapping, going back/home, searching, clearing cache, toggling flashlight/wifi)."
+                    )
+                    put("parameters", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("goal", JSONObject().apply {
+                                put("type", "STRING")
+                                put("description", "Clear description of the Android task to execute")
+                            })
+                        })
+                        put("required", JSONArray().put("goal"))
+                    })
+                })
+                put(JSONObject().apply {
+                    put("name", "save_memory")
+                    put("description", "Save an important personal fact, preference, nickname, or promise about the user.")
+                    put("parameters", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("fact", JSONObject().apply {
+                                put("type", "STRING")
+                                put("description", "Concise fact to remember about the user")
+                            })
+                        })
+                        put("required", JSONArray().put("fact"))
+                    })
+                })
+            }
+
+            val tools = JSONArray()
+            tools.put(JSONObject().put("functionDeclarations", declarations))
+            if (includeGoogleSearch) {
+                tools.put(JSONObject().put("googleSearch", JSONObject()))
+            }
+            return tools
+        }
     }
 }

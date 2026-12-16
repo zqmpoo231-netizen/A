@@ -62,9 +62,10 @@ class GeminiClient {
         .build()
 
     private val fastTtsClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(14, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3200, TimeUnit.MILLISECONDS)
+        .writeTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(3500, TimeUnit.MILLISECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -74,6 +75,9 @@ class GeminiClient {
 
     @Volatile
     private var cachedModels: DiscoveredModels? = null
+
+    @Volatile
+    private var cloudTtsCooldownUntilMs: Long = 0L
 
     private val deadModels = ConcurrentHashMap.newKeySet<String>()
     private val modelsRejectingThinking = ConcurrentHashMap.newKeySet<String>()
@@ -294,10 +298,10 @@ Rules:
         mlRig: PhotoRigData?
     ): Result<ImportedPhotoAsset> {
         val includeNoThinking = modelId !in modelsRejectingThinking && modelId.contains("flash", ignoreCase = true)
-        val attempt1 = runSinglePhotoAnalysis(key, modelId, withThinkingZero(basePayload, includeNoThinking), existingAsset, mlRig)
+        val attempt1 = runSinglePhotoAnalysis(key, modelId, withThinkingZero(basePayload, modelId, includeNoThinking), existingAsset, mlRig)
         if (attempt1.isSuccess) return attempt1
         val msg = attempt1.exceptionOrNull()?.message.orEmpty().lowercase()
-        if (includeNoThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("unknown name"))) {
+        if (includeNoThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("level") || msg.contains("unknown name"))) {
             modelsRejectingThinking.add(modelId)
             return runSinglePhotoAnalysis(key, modelId, basePayload, existingAsset, mlRig)
         }
@@ -460,16 +464,20 @@ Rules:
             val key = config.apiKey.trim()
             if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
 
-            val discovered = discoverModels(
-                key,
-                forceRefresh = isDeprecatedOrDead(config.resolvedChatModel)
-            ).getOrNull()
-            if (discovered != null) {
-                onModelsResolved(
-                    discovered.chatModels.firstOrNull().orEmpty(),
-                    discovered.liveModels.firstOrNull().orEmpty()
-                )
-            }
+            val hasValidResolvedChat = (config.selectedModel.isNotBlank() && config.selectedModel != "auto" && !isDeprecatedOrDead(config.selectedModel)) ||
+                (config.resolvedChatModel.isNotBlank() && !isDeprecatedOrDead(config.resolvedChatModel))
+
+            val discovered = if (!hasValidResolvedChat || isDeprecatedOrDead(config.resolvedChatModel)) {
+                discoverModels(
+                    key,
+                    forceRefresh = isDeprecatedOrDead(config.resolvedChatModel)
+                ).getOrNull()?.also { d ->
+                    onModelsResolved(
+                        d.chatModels.firstOrNull().orEmpty(),
+                        d.liveModels.firstOrNull().orEmpty()
+                    )
+                }
+            } else null
 
             val candidates = buildChatModelCandidates(config, discovered)
             val contents = buildContentsArray(history, userMessage, cameraSnapshot)
@@ -478,6 +486,7 @@ Rules:
                 longTermMemories = memories,
                 isLiveVoiceCall = false
             )
+            val shouldSearch = shouldUseLiveSearch(userMessage, config.enableLiveSearch)
 
             var lastError: Throwable? = null
             for (modelId in candidates) {
@@ -487,7 +496,7 @@ Rules:
                     modelId = modelId,
                     systemPrompt = systemPrompt,
                     contents = contents,
-                    useSearch = config.enableLiveSearch
+                    useSearch = shouldSearch
                 )
                 if (attempt.isSuccess) {
                     return@runCatching attempt.getOrThrow()
@@ -547,10 +556,13 @@ Rules:
             val key = apiKey.trim()
             if (key.isBlank()) error("Gemini API Key দেওয়া হয়নি।")
 
-            val discovered = discoverModels(key, forceRefresh = isDeprecatedOrDead(preferredModel)).getOrNull()
+            val hasPreferred = preferredModel.isNotBlank() && preferredModel != "auto" && !isDeprecatedOrDead(preferredModel)
+            val discovered = if (!hasPreferred) {
+                discoverModels(key, forceRefresh = isDeprecatedOrDead(preferredModel)).getOrNull()
+            } else null
             val candidates = buildList {
-                discovered?.chatModels?.filterNot { isDeprecatedOrDead(it) }?.take(3)?.let { addAll(it) }
                 preferredModel.takeIf { it.isNotBlank() && it != "auto" && !isDeprecatedOrDead(it) }?.let { add(it) }
+                discovered?.chatModels?.filterNot { isDeprecatedOrDead(it) }?.take(2)?.let { addAll(it) }
                 addAll(listOf("gemini-3.8-flash", "gemini-2.5-flash"))
             }.filterNot { isDeprecatedOrDead(it) }.distinct().take(2)
 
@@ -600,11 +612,11 @@ Rules:
             for (modelId in candidates) {
                 if (isDeprecatedOrDead(modelId)) continue
                 val includeNoThinking = modelId !in modelsRejectingThinking && modelId.contains("flash", ignoreCase = true)
-                val attempt = runSingleAutomationPlan(key, modelId, withThinkingZero(basePayload, includeNoThinking))
+                val attempt = runSingleAutomationPlan(key, modelId, withThinkingZero(basePayload, modelId, includeNoThinking))
                 if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
 
                 val msg = attempt.exceptionOrNull()?.message.orEmpty().lowercase()
-                if (includeNoThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("unknown name"))) {
+                if (includeNoThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("level") || msg.contains("unknown name"))) {
                     modelsRejectingThinking.add(modelId)
                     val retry = runSingleAutomationPlan(key, modelId, basePayload)
                     if (retry.isSuccess) return@runCatching retry.getOrThrow()
@@ -672,12 +684,37 @@ Rules:
         return list.filterNot { isDeprecatedOrDead(it) }.distinct().take(3)
     }
 
-    private fun withThinkingZero(payload: JSONObject, enableZeroThinking: Boolean): JSONObject {
+    internal fun buildThinkingConfigForModel(modelId: String): JSONObject {
+        return if (modelId.contains("3.", ignoreCase = true) || modelId.startsWith("gemini-3", ignoreCase = true)) {
+            JSONObject().put("thinkingLevel", "MINIMAL")
+        } else {
+            JSONObject().put("thinkingBudget", 0)
+        }
+    }
+
+    internal fun shouldUseLiveSearch(userMessage: String, enableLiveSearch: Boolean): Boolean {
+        if (!enableLiveSearch) return false
+        if (com.example.data.AutomationIntentParser.detectAutomationGoal(userMessage) != null) return false
+        val lower = userMessage.trim().lowercase()
+        if (lower.length < 4) return false
+        val webCues = listOf(
+            "সার্চ", "গুগল", "খবর", "নিউজ", "আবহাওয়া", "আবহাওয়া", "বৃষ্টি", "তাপমাত্রা",
+            "দাম", "রেট", "স্কোর", "ম্যাচ", "খেলা", "আজকে", "আজকের", "এখনকার", "কয়টা বাজে",
+            "সময়", "তারিখ", "সর্বশেষ", "লেটেস্ট", "কিভাবে", "কোন দেশে", "রাজধানী",
+            "सर्च", "गूगल", "खबर", "न्यूज़", "मौसम", "तापमान", "कीमत", "रेट", "स्कोर", "मैच",
+            "आज की", "तारीख", "समय", "लेटेस्ट",
+            "search", "google", "news", "weather", "temperature", "price", "score", "match",
+            "latest", "today", "current", "live", "who is", "what is the", "when is"
+        )
+        return webCues.any { lower.contains(it) }
+    }
+
+    private fun withThinkingZero(payload: JSONObject, modelId: String, enableZeroThinking: Boolean): JSONObject {
         if (!enableZeroThinking) return payload
         return runCatching {
             val copy = JSONObject(payload.toString())
             val genCfg = copy.optJSONObject("generationConfig") ?: JSONObject()
-            genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            genCfg.put("thinkingConfig", buildThinkingConfigForModel(modelId))
             copy.put("generationConfig", genCfg)
             copy
         }.getOrDefault(payload)
@@ -689,7 +726,7 @@ Rules:
         cameraSnapshot: Bitmap?
     ): JSONArray {
         val contents = JSONArray()
-        history.takeLast(18).forEach { msg ->
+        history.takeLast(10).forEach { msg ->
             contents.put(
                 JSONObject().apply {
                     put("role", if (msg.isUser) "user" else "model")
@@ -730,7 +767,7 @@ Rules:
         val first = executeChatCall(key, modelId, systemPrompt, contents, useSearch, disableThinking)
         if (first.isSuccess) return first
         val msg = first.exceptionOrNull()?.message.orEmpty().lowercase()
-        if (disableThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("unknown name"))) {
+        if (disableThinking && (msg.contains("thinking") || msg.contains("budget") || msg.contains("level") || msg.contains("unknown name"))) {
             modelsRejectingThinking.add(modelId)
             return executeChatCall(key, modelId, systemPrompt, contents, useSearch, disableThinking = false)
         }
@@ -754,10 +791,10 @@ Rules:
                 put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
             }
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.88)
-                put("maxOutputTokens", 700)
+                put("temperature", 0.85)
+                put("maxOutputTokens", 380)
                 if (disableThinking) {
-                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    put("thinkingConfig", buildThinkingConfigForModel(modelId))
                 }
             })
         }
@@ -877,11 +914,15 @@ Rules:
             val cleanText = text.trim()
             if (key.isBlank() || cleanText.isBlank()) error("Missing API key or text")
 
-            val discovered = discoverModels(key).getOrNull()
+            if (!allowSlowLiveFallback && System.currentTimeMillis() < cloudTtsCooldownUntilMs) {
+                error("Cloud TTS temporarily on cooldown for instant speech")
+            }
+
+            val discovered = if (cachedKey == key && cachedModels != null) cachedModels else null
             val modelsToTry = buildList {
                 discovered?.ttsModels?.filterNot { isDeprecatedOrDead(it) }?.let { addAll(it) }
                 if (isEmpty()) add("gemini-2.5-flash-preview-tts")
-            }.filterNot { isDeprecatedOrDead(it) }.distinct().take(2)
+            }.filterNot { isDeprecatedOrDead(it) }.distinct().take(1)
 
             var lastError: Throwable? = null
             for (modelId in modelsToTry) {
@@ -937,8 +978,15 @@ Rules:
                         bytes
                     }
                 }
-                if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
-                markDeadIfModelError(modelId, attempt.exceptionOrNull()?.message)
+                if (attempt.isSuccess) {
+                    cloudTtsCooldownUntilMs = 0L
+                    return@runCatching attempt.getOrThrow()
+                }
+                val errMsg = attempt.exceptionOrNull()?.message
+                markDeadIfModelError(modelId, errMsg)
+                if (!allowSlowLiveFallback) {
+                    cloudTtsCooldownUntilMs = System.currentTimeMillis() + 60_000L
+                }
                 lastError = attempt.exceptionOrNull()
             }
 
