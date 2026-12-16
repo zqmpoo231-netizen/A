@@ -32,19 +32,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+
+enum class ScrollDirection {
+    DOWN,
+    UP,
+    LEFT,
+    RIGHT
+}
 
 data class UiNodeTarget(
     val index: Int,
     val centerX: Int,
     val centerY: Int,
     val label: String,
-    val isEditable: Boolean
+    val isEditable: Boolean,
+    val isClickable: Boolean = false
 )
 
 data class UiSnapshot(
@@ -78,7 +88,7 @@ class MiraAccessibilityService : AccessibilityService() {
         stateObserverJob = serviceScope.launch {
             MiraAutomationRunner.state.collect { autoState ->
                 if (autoState.isRunning) {
-                    showOrUpdateLiveHud(autoState)
+                    updateHudForCurrentWindow(autoState)
                 } else {
                     hideLiveHud()
                 }
@@ -87,7 +97,12 @@ class MiraAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Screen observation occurs on demand during automation steps.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val autoState = MiraAutomationRunner.state.value
+            if (autoState.isRunning) {
+                updateHudForCurrentWindow(autoState)
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -103,6 +118,16 @@ class MiraAccessibilityService : AccessibilityService() {
             instance = null
             _isConnected.value = false
         }
+    }
+
+    private fun updateHudForCurrentWindow(state: AutomationState) {
+        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        // Prevent overlapping Mira's own in-app top automation banner when Mira is foregrounded
+        if (currentPkg == packageName) {
+            hudOverlayView?.visibility = View.GONE
+            return
+        }
+        showOrUpdateLiveHud(state)
     }
 
     private fun showOrUpdateLiveHud(state: AutomationState) {
@@ -183,6 +208,7 @@ class MiraAccessibilityService : AccessibilityService() {
             }
         }
 
+        hudOverlayView?.visibility = View.VISIBLE
         hudStepText?.text = "Mira কাজ করছে • ধাপ ${state.currentStep}/${state.maxSteps}"
         hudNarrationText?.text = state.narration.ifBlank { state.goal }
     }
@@ -247,7 +273,7 @@ class MiraAccessibilityService : AccessibilityService() {
         val sb = StringBuilder()
 
         fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || targets.size >= 95) return
+            if (node == null || targets.size >= 100) return
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val text = node.text?.toString()?.trim().orEmpty()
@@ -265,7 +291,8 @@ class MiraAccessibilityService : AccessibilityService() {
                         centerX = rect.centerX(),
                         centerY = rect.centerY(),
                         label = label,
-                        isEditable = node.isEditable
+                        isEditable = node.isEditable,
+                        isClickable = node.isClickable
                     )
                 )
                 val flags = buildList {
@@ -314,42 +341,191 @@ class MiraAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun performTap(x: Int, y: Int): Boolean {
-        if (x < 0 || y < 0) return false
-        showTapIndicatorAt(x, y)
-        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 90L))
-            .build()
-        return dispatchGesture(gesture, null, null)
+    private suspend fun dispatchGestureAwait(gesture: GestureDescription): Boolean {
+        val result = withTimeoutOrNull(1800L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    mainHandler
+                )
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        }
+        return result == true
     }
 
-    fun performLongPress(x: Int, y: Int): Boolean {
+    suspend fun performSmartTap(targetNodeIndex: Int, x: Int, y: Int): Boolean {
+        val snapshot = captureUiSnapshot()
+        val matchedTarget = if (targetNodeIndex >= 0) snapshot.targets.getOrNull(targetNodeIndex) else null
+        val tx = matchedTarget?.centerX ?: x
+        val ty = matchedTarget?.centerY ?: y
+
+        if (tx >= 0 && ty >= 0) {
+            showTapIndicatorAt(tx, ty)
+            val path = Path().apply { moveTo(tx.toFloat(), ty.toFloat()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 85L))
+                .build()
+            if (dispatchGestureAwait(gesture)) {
+                return true
+            }
+        }
+
+        // Fallback: direct Accessibility ACTION_CLICK on matching clickable node
+        val root = rootInActiveWindow ?: return false
+        val node = findBestNodeAtOrByLabel(root, matchedTarget?.label, tx, ty)
+        var cur: AccessibilityNodeInfo? = node
+        while (cur != null) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            cur = cur.parent
+        }
+        return false
+    }
+
+    suspend fun performLongPressAwait(x: Int, y: Int): Boolean {
         if (x < 0 || y < 0) return false
         showTapIndicatorAt(x, y)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 650L))
             .build()
-        return dispatchGesture(gesture, null, null)
+        return dispatchGestureAwait(gesture)
     }
 
-    fun performScroll(down: Boolean): Boolean {
+    /**
+     * Performs a verified Android scroll:
+     * 1) Runs a smooth 480ms awaited swipe across the middle safe viewport.
+     * 2) Checks if the visible UI nodes actually changed after scrolling.
+     * 3) If unchanged (or gesture rejected by RecyclerView/WebView/nested scroller), falls back
+     *    directly to native `ACTION_SCROLL_FORWARD` / `ACTION_SCROLL_BACKWARD` on the largest scrollable container!
+     */
+    suspend fun performReliableScroll(direction: ScrollDirection): Boolean {
         val dm = resources.displayMetrics
-        val cx = dm.widthPixels / 2f
-        val startY = if (down) dm.heightPixels * 0.72f else dm.heightPixels * 0.30f
-        val endY = if (down) dm.heightPixels * 0.28f else dm.heightPixels * 0.72f
+        val w = dm.widthPixels.toFloat().coerceAtLeast(320f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(480f)
+        val cx = w * 0.50f
+        val cy = h * 0.50f
+
+        val (sx, sy, ex, ey) = when (direction) {
+            ScrollDirection.DOWN -> listOf(cx, h * 0.78f, cx, h * 0.24f)
+            ScrollDirection.UP -> listOf(cx, h * 0.26f, cx, h * 0.80f)
+            ScrollDirection.LEFT -> listOf(w * 0.85f, cy, w * 0.15f, cy)
+            ScrollDirection.RIGHT -> listOf(w * 0.15f, cy, w * 0.85f, cy)
+        }
+
+        val beforeSig = captureScrollSignature()
+
+        showTapIndicatorAt(sx.toInt(), sy.toInt())
         val path = Path().apply {
-            moveTo(cx, startY)
-            lineTo(cx, endY)
+            moveTo(sx, sy)
+            lineTo(ex, ey)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 360L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 480L))
             .build()
-        return dispatchGesture(gesture, null, null)
+        val gestureOk = dispatchGestureAwait(gesture)
+        delay(240L)
+
+        val afterSig = captureScrollSignature()
+        if (gestureOk && afterSig.isNotBlank() && afterSig != beforeSig) {
+            return true
+        }
+
+        // Fallback to native Accessibility node scroll action when swipe did not move content
+        val root = rootInActiveWindow
+        val scrollable = findLargestScrollableNode(root)
+        if (scrollable != null) {
+            val action = when (direction) {
+                ScrollDirection.DOWN, ScrollDirection.LEFT -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                ScrollDirection.UP, ScrollDirection.RIGHT -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            }
+            if (scrollable.performAction(action)) {
+                return true
+            }
+        }
+        return gestureOk
     }
 
-    fun performTypeText(x: Int, y: Int, text: String): Boolean {
+    private fun captureScrollSignature(): String {
+        val snap = captureUiSnapshot()
+        return snap.targets.take(18).joinToString("|") { "${it.label}@${it.centerY}" }
+    }
+
+    private fun findLargestScrollableNode(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestArea = 0L
+
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (node.isScrollable) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val area = r.width().toLong() * r.height().toLong()
+                if (area > bestArea) {
+                    bestArea = area
+                    bestNode = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i))
+            }
+        }
+        walk(root)
+        return bestNode
+    }
+
+    private fun findBestNodeAtOrByLabel(
+        root: AccessibilityNodeInfo,
+        label: String?,
+        x: Int,
+        y: Int
+    ): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = Int.MAX_VALUE
+
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val nodeText = listOfNotNull(node.text?.toString()?.trim(), node.contentDescription?.toString()?.trim())
+                .filter { it.isNotBlank() }
+                .joinToString(" / ")
+
+            if (!label.isNullOrBlank() && nodeText == label) {
+                best = node
+                bestScore = 0
+                return
+            }
+            if (x >= 0 && y >= 0 && rect.contains(x, y)) {
+                val area = (rect.width() * rect.height()).coerceAtLeast(1)
+                if (area < bestScore) {
+                    bestScore = area
+                    best = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i))
+            }
+        }
+        walk(root)
+        return best
+    }
+
+    suspend fun performTypeTextAwait(x: Int, y: Int, text: String): Boolean {
         if (x >= 0 && y >= 0) showTapIndicatorAt(x, y)
         val root = rootInActiveWindow ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -364,9 +540,11 @@ class MiraAccessibilityService : AccessibilityService() {
             return ok
         }
         if (x >= 0 && y >= 0) {
-            performTap(x, y)
+            performSmartTap(-1, x, y)
+            delay(320L)
         }
-        val fallbackEdit = findEditableNode(root) ?: return false
+        val refreshedRoot = rootInActiveWindow ?: return false
+        val fallbackEdit = findEditableNode(refreshedRoot) ?: return false
         fallbackEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -430,7 +608,6 @@ class MiraAccessibilityService : AccessibilityService() {
             pm.queryIntentActivities(mainIntent, 0)
         }
 
-        // Prioritize user-facing & popular apps first so YouTube, WhatsApp, Chrome etc. are never truncated
         val sorted = resolved.sortedBy { info ->
             val pkg = info.activityInfo.packageName
             val isSys = (info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -538,6 +715,21 @@ class MiraAccessibilityService : AccessibilityService() {
             val ctx = launchContext(context)
             val clean = goal.trim()
             val g = clean.lowercase()
+            val svc = instance
+
+            // Detect complex multi-step actions inside an app (so "YouTube খুলে নিচে স্ক্রল করো" continues to agent)
+            val wantsCacheClear = g.contains("ক্যাশ") || g.contains("कैश") || g.contains("cache")
+            val hasScrollOrSwipe = g.contains("স্ক্রল") || g.contains("নিচে") || g.contains("নীচে") ||
+                g.contains("উপরে") || g.contains("সোয়াইপ") || g.contains("ডানে") || g.contains("বামে") ||
+                g.contains("स्क्रॉल") || g.contains("नीचे") || g.contains("ऊपर") || g.contains("स्वाइप") ||
+                g.contains("scroll") || g.contains("swipe")
+            val hasInAppGesture = g.contains("ট্যাপ") || g.contains("ক্লিক") || g.contains("লাইক") ||
+                g.contains("সাবস্ক্রাইব") || g.contains("টাইপ") || g.contains("লিখ") ||
+                g.contains("टैप") || g.contains("क्लिक") || g.contains("tap") || g.contains("click")
+            val isComplexInApp = wantsCacheClear || hasScrollOrSwipe || hasInAppGesture ||
+                g.contains("সার্চ") || g.contains("सर्च") || g.contains("search") ||
+                g.contains("মেসেজ") || g.contains("পাঠা") || g.contains("ক্লিয়ার") ||
+                g.contains("সাফ") || g.contains("সব অ্যাপ")
 
             // 1. Flashlight / Torch
             if (g.contains("টর্চ") || g.contains("ফ্ল্যাশ") || g.contains("ফ্লাশ") ||
@@ -563,7 +755,75 @@ class MiraAccessibilityService : AccessibilityService() {
                 if (msg != null) return FastActionResult.Completed(msg)
             }
 
-            // 3. YouTube open OR search/play
+            // 3. Direct Global Navigation & Pure Screen Scroll (zero AI roundtrip when Accessibility is on!)
+            val hasAppOpenCue = g.contains("খোল") || g.contains("খুলে") || g.contains("ওপেন") ||
+                g.contains("চালু") || g.contains("खोल") || g.contains("open") || g.contains("launch") ||
+                g.contains("ইউটিউব") || g.contains("youtube") || g.contains("ক্রোম") || g.contains("chrome") ||
+                g.contains("সেটিং") || g.contains("setting") || g.contains("হোয়াটসঅ্যাপ") || g.contains("whatsapp") ||
+                g.contains("ফেসবুক") || g.contains("facebook")
+
+            if (svc != null && !hasAppOpenCue && !wantsCacheClear) {
+                // Global System Navigation
+                when {
+                    g.contains("ব্যাক") || g.contains("পেছনে যা") || g.contains("পিছনে যা") ||
+                        g.contains("আগের পেজ") || g.contains("बैक") || g.contains("पीछे जा") ||
+                        g == "back" || g.contains("go back") -> {
+                        svc.performGlobalAction(GLOBAL_ACTION_BACK)
+                        return FastActionResult.Completed("পেছনের স্ক্রিনে ফিরে গেছি!")
+                    }
+                    g.contains("হোমে যা") || g.contains("হোম স্ক্রিন") || g.contains("होम स्क्रीन") ||
+                        g == "home" || g.contains("go home") -> {
+                        svc.performGlobalAction(GLOBAL_ACTION_HOME)
+                        return FastActionResult.Completed("হোম স্ক্রিনে নিয়ে এসেছি!")
+                    }
+                    g.contains("রিসেন্ট") || g.contains("recents") || g.contains("recent apps") -> {
+                        svc.performGlobalAction(GLOBAL_ACTION_RECENTS)
+                        return FastActionResult.Completed("রিসেন্ট অ্যাপগুলো দেখাচ্ছি!")
+                    }
+                    g.contains("কুইক সেটিংস") || g.contains("quick settings") -> {
+                        svc.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                        return FastActionResult.Completed("কুইক সেটিংস নামিয়েছি!")
+                    }
+                    g.contains("নোটিফিকেশন") || g.contains("नोटिफिकेशन") || g.contains("notification") -> {
+                        svc.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                        return FastActionResult.Completed("নোটিফিকেশন প্যানেল নামিয়েছি!")
+                    }
+                    (g.contains("স্ক্রিনশট") || g.contains("स्क्रीनशॉट") || g.contains("screenshot")) &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                        svc.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                        return FastActionResult.Completed("স্ক্রিনশট নিয়ে নিয়েছি!")
+                    }
+                }
+
+                // Pure Direct Scroll / Swipe on current screen
+                if (hasScrollOrSwipe && !hasInAppGesture) {
+                    val dir = when {
+                        g.contains("উপরে") || g.contains("ऊपर") || g.contains("scroll up") || g.contains("up") ->
+                            ScrollDirection.UP
+                        g.contains("ডানে") || g.contains("দাएं") || g.contains("right") ->
+                            ScrollDirection.RIGHT
+                        g.contains("বামে") || g.contains("बाएं") || g.contains("left") ->
+                            ScrollDirection.LEFT
+                        else -> ScrollDirection.DOWN
+                    }
+                    val repeatCount = if (g.contains("অনেক") || g.contains("বেশি") || g.contains("বেশি করে")) 2 else 1
+                    svc.serviceScope.launch {
+                        repeat(repeatCount) { idx ->
+                            svc.performReliableScroll(dir)
+                            if (idx + 1 < repeatCount) delay(280L)
+                        }
+                    }
+                    val msg = when (dir) {
+                        ScrollDirection.DOWN -> "স্ক্রিন নিচে স্ক্রল করেছি!"
+                        ScrollDirection.UP -> "স্ক্রিন উপরে স্ক্রল করেছি!"
+                        ScrollDirection.LEFT -> "বামে সোয়াইপ করেছি!"
+                        ScrollDirection.RIGHT -> "ডানে সোয়াইপ করেছি!"
+                    }
+                    return FastActionResult.Completed(msg)
+                }
+            }
+
+            // 4. YouTube open OR search/play OR open+scroll
             if (g.contains("ইউটিউব") || g.contains("यूट्यूब") || g.contains("youtube")) {
                 val isSearchOrPlay = g.contains("সার্চ") || g.contains("খোঁজ") || g.contains("গান") ||
                     g.contains("ভিডিও") || g.contains("চালা") || g.contains("দেখাও") ||
@@ -574,7 +834,16 @@ class MiraAccessibilityService : AccessibilityService() {
                     val launched = launchAppFromAnyContext(ctx, "youtube") ||
                         launchUrl(ctx, "https://www.youtube.com")
                     if (launched) {
-                        return FastActionResult.Completed("YouTube খুলে দিয়েছি!")
+                        return if (isComplexInApp && svc != null) {
+                            FastActionResult.ContinueWithAgent(
+                                agentGoal = clean,
+                                maxSteps = 12,
+                                initialDelayMs = 2000L,
+                                logMessage = "YouTube খুলেছি, এবার ভেতরের কাজ করছি..."
+                            )
+                        } else {
+                            FastActionResult.Completed("YouTube খুলে দিয়েছি!")
+                        }
                     }
                 } else {
                     val query = extractSearchQuery(clean, listOf("ইউটিউব", "यूट्यूब", "youtube", "তে", "এ", "মেঁ", "में", "पर", "on", "in"))
@@ -583,12 +852,12 @@ class MiraAccessibilityService : AccessibilityService() {
                         if (opened) {
                             val wantsPlay = g.contains("চালা") || g.contains("প্লে") || g.contains("শোনা") ||
                                 g.contains("দেখাও") || g.contains("चलाओ") || g.contains("play") || g.contains("watch")
-                            return if (wantsPlay && instance != null) {
+                            return if ((wantsPlay || isComplexInApp) && svc != null) {
                                 FastActionResult.ContinueWithAgent(
-                                    agentGoal = "YouTube search results for '$query' are opening. Tap the first matching video card to play it, then immediately return done.",
-                                    maxSteps = 6,
+                                    agentGoal = "YouTube search results for '$query' are opening. Complete the user goal: $clean",
+                                    maxSteps = 8,
                                     initialDelayMs = 2300L,
-                                    logMessage = "YouTube search launched for '$query'; tapping video..."
+                                    logMessage = "YouTube-এ '$query' খুলেছি; পরের ধাপ করছি..."
                                 )
                             } else {
                                 FastActionResult.Completed("YouTube-এ \"$query\" খুলে দিয়েছি!")
@@ -598,17 +867,26 @@ class MiraAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 4. Google / Chrome Search
+            // 5. Google / Chrome Search
             if ((g.contains("গুগল") || g.contains("ক্রোম") || g.contains("google") || g.contains("chrome")) &&
                 (g.contains("সার্চ") || g.contains("খোঁজ") || g.contains("सर्च") || g.contains("search"))
             ) {
                 val query = extractSearchQuery(clean, listOf("গুগল", "ক্রোম", "google", "chrome", "গুগলে", "ক্রোমে"))
                 if (query.isNotBlank() && launchUrl(ctx, "https://www.google.com/search?q=${Uri.encode(query)}")) {
-                    return FastActionResult.Completed("Google-এ \"$query\" সার্চ করে দিয়েছি!")
+                    return if (hasScrollOrSwipe && svc != null) {
+                        FastActionResult.ContinueWithAgent(
+                            agentGoal = clean,
+                            maxSteps = 10,
+                            initialDelayMs = 2000L,
+                            logMessage = "Google-এ '$query' সার্চ করেছি, এবার স্ক্রল করছি..."
+                        )
+                    } else {
+                        FastActionResult.Completed("Google-এ \"$query\" সার্চ করে দিয়েছি!")
+                    }
                 }
             }
 
-            // 5. Dialer / Call (Play-policy compliant ACTION_DIAL — no CALL_PHONE needed)
+            // 6. Dialer / Call (Play-policy compliant ACTION_DIAL — no CALL_PHONE needed)
             if ((g.contains("ডায়াল") || g.contains("কল কর") || g.contains("कॉल") || g.contains("dial") || g.contains("call ")) &&
                 !g.contains("হোয়াটসঅ্যাপ") && !g.contains("whatsapp")
             ) {
@@ -625,7 +903,7 @@ class MiraAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 6. Alarms / Clock
+            // 7. Alarms / Clock
             if (g.contains("অ্যালার্ম") || g.contains("अलार्म") || g.contains("alarm")) {
                 val alarmIntent = Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -634,8 +912,7 @@ class MiraAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 7. Quick Settings sections (skip if user asked to clear cache across apps)
-            val wantsCacheClear = g.contains("ক্যাশ") || g.contains("कैश") || g.contains("cache")
+            // 8. Quick Settings sections (skip if user asked to clear cache across apps)
             if (!wantsCacheClear && (g.contains("সেটিং") || g.contains("सेटिंग") || g.contains("setting") ||
                     g.contains("ওয়াইফাই") || g.contains("wifi") || g.contains("wi-fi") ||
                     g.contains("ব্লুটুথ") || g.contains("bluetooth"))
@@ -658,22 +935,36 @@ class MiraAccessibilityService : AccessibilityService() {
                     else -> Intent(Settings.ACTION_SETTINGS)
                 }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (runCatching { ctx.startActivity(intent); true }.getOrDefault(false)) {
-                    return FastActionResult.Completed("সেটিংস খুলে দিয়েছি!")
+                    return if (hasScrollOrSwipe && svc != null) {
+                        FastActionResult.ContinueWithAgent(
+                            agentGoal = clean,
+                            maxSteps = 10,
+                            initialDelayMs = 1700L,
+                            logMessage = "সেটিংস খুলেছি, এবার পরের কাজ করছি..."
+                        )
+                    } else {
+                        FastActionResult.Completed("সেটিংস খুলে দিয়েছি!")
+                    }
                 }
             }
 
-            // 8. Simple direct app launch for any installed app (even when Accessibility is active!)
-            val isComplexInApp = wantsCacheClear ||
-                g.contains("সার্চ") || g.contains("सर्च") || g.contains("search") ||
-                g.contains("মেসেজ") || g.contains("পাঠা") || g.contains("ক্লিয়ার") ||
-                g.contains("সাফ") || g.contains("সব অ্যাপ")
+            // 9. Simple or compound installed app launch
             val hasOpenVerb = g.contains("খোল") || g.contains("খুলে") || g.contains("ওপেন") ||
                 g.contains("চালু") || g.contains("खोल") || g.contains("open") || g.contains("launch")
 
-            if (hasOpenVerb && !isComplexInApp) {
+            if (hasOpenVerb && !wantsCacheClear) {
                 val appLabel = launchAppWithLabel(ctx, clean)
                 if (appLabel != null) {
-                    return FastActionResult.Completed("$appLabel খুলে দিয়েছি!")
+                    return if (isComplexInApp && svc != null) {
+                        FastActionResult.ContinueWithAgent(
+                            agentGoal = clean,
+                            maxSteps = 15,
+                            initialDelayMs = 1900L,
+                            logMessage = "$appLabel খুলেছি, এবার ভেতরের কাজ করছি..."
+                        )
+                    } else {
+                        FastActionResult.Completed("$appLabel খুলে দিয়েছি!")
+                    }
                 }
             }
 

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -37,8 +38,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
@@ -122,7 +124,7 @@ private fun SubScreenScaffold(
                     shape = RoundedCornerShape(14.dp),
                     color = MidnightSurface,
                     border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     IconButton(
                         onClick = onBack,
@@ -625,13 +627,16 @@ fun LookAndFeelSubScreen(
     onSetOrbStyle: (MiraOrbStyle) -> Unit,
     onSetReduceMotion: (Boolean) -> Unit,
     onSetUseOrbOnly: (Boolean) -> Unit,
-    onReanalyzeVideo: (String) -> Unit,
-    onDeleteVideo: (String) -> Unit,
-    onImportVideoUri: (Uri) -> Unit,
+    onSelectActivePhoto: (String) -> Unit,
+    onReanalyzePhoto: (String) -> Unit,
+    onDeletePhoto: (String) -> Unit,
+    onImportPhotoUris: (List<Uri>) -> Unit,
     onBack: () -> Unit
 ) {
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onImportVideoUri(uri)
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12)
+    ) { uris ->
+        if (uris.isNotEmpty()) onImportPhotoUris(uris)
     }
 
     SubScreenScaffold(title = "Look & feel", onBack = onBack) {
@@ -659,68 +664,81 @@ fun LookAndFeelSubScreen(
             }
         }
 
-        SubSectionCard(title = "Home Companion (Aurora Orb & AI MP4 ভিডিও)") {
+        SubSectionCard(title = "Home Companion (Aurora Orb & AI ফটো বডি)") {
             Text(
-                text = "যেকোনো সংখ্যক MP4 ভিডিও যোগ করলে AI অটোমেটিক প্রতিটি অ্যাকশন চিনে নিবে এবং কথা বলার সময় অনুযায়ী নিজে নিজে চালাবে। কোনো ভিডিও না থাকলে Aurora Orb দেখাবে।",
+                text = "যেকোনো ছোট বা বড় ছবি যোগ করলে সেগুলো অ্যাপের ভেতরেই নিরাপদে থাকবে (গ্যালারি থেকে ডিলিট করলেও চলবে)। AI ছবির পোশাক, চোখ ও মুখ চিনে ফটোর আসল পিক্সেল দিয়েই লিপ-সিংক, চোখের পলক ও বডি মুভমেন্ট চালাবে।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             SelectableRow(
                 icon = Icons.Rounded.AutoAwesome,
-                label = "Aurora Orb (No Video)",
+                label = "Aurora Orb (No Photo)",
                 selected = config.isOrbOnlyMode,
                 onClick = { onSetUseOrbOnly(true) }
             )
 
-            if (config.importedVideos.isNotEmpty()) {
+            if (config.importedPhotos.isNotEmpty()) {
                 SelectableRow(
-                    icon = Icons.Rounded.Movie,
-                    label = "AI MP4 Video Mode (${config.importedVideos.size} ভিডিও • ${config.allVideoSegments.size} অ্যাকশন)",
+                    icon = Icons.Rounded.Collections,
+                    label = "AI Photo Body Mode (${config.importedPhotos.size}টি ছবি)",
                     selected = !config.isOrbOnlyMode,
                     onClick = { onSetUseOrbOnly(false) }
                 )
 
-                config.importedVideos.forEach { video ->
+                val activeId = config.resolvedActivePhoto?.id
+                config.importedPhotos.forEach { photo ->
+                    val isActivePhoto = !config.isOrbOnlyMode && activeId == photo.id
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = ElevatedGlass,
-                        border = BorderStroke(1.dp, SubtleBorder),
+                        color = if (isActivePhoto) LiaViolet.copy(alpha = 0.22f) else ElevatedGlass,
+                        border = BorderStroke(1.dp, if (isActivePhoto) LiaGlowViolet else SubtleBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("settings_video_item_${video.id}")
+                            .clickable { onSelectActivePhoto(photo.id) }
+                            .testTag("settings_photo_item_${photo.id}")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Movie,
+                                imageVector = if (isActivePhoto) Icons.Rounded.CheckCircle else Icons.Rounded.Collections,
                                 contentDescription = null,
-                                tint = LuminousCyan
+                                tint = if (isActivePhoto) SuccessMint else LuminousCyan
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = video.displayName,
+                                    text = photo.title,
                                     style = MaterialTheme.typography.bodyLarge
                                 )
-                                val actionNames = video.segments.joinToString(", ") { it.title }
                                 Text(
-                                    text = if (video.analyzedByAi) {
-                                        "AI শনাক্ত অ্যাকশন: $actionNames"
-                                    } else {
-                                        "AI বিশ্লেষণ বাকি (রিফ্রেশ ট্যাপ করুন)"
+                                    text = photo.outfitSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = when {
+                                        photo.analyzedByAi && photo.rig.hasFace -> "✓ AI চেনা + লিপ-সিংক ও চোখের পলক রেডি"
+                                        photo.analyzedByAi -> "✓ AI চেনা (বডি ও নিঃশ্বাস রেডি)"
+                                        else -> "AI বিশ্লেষণ বাকি (রিফ্রেশ ট্যাপ করুন)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (video.analyzedByAi) SuccessMint else RoseQuartz
+                                    color = if (photo.analyzedByAi) SuccessMint else RoseQuartz
                                 )
                             }
-                            IconButton(onClick = { onReanalyzeVideo(video.id) }) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Re-analyze", tint = LuminousCyan)
+                            IconButton(
+                                onClick = { onReanalyzePhoto(photo.id) },
+                                modifier = Modifier.testTag("settings_reanalyze_photo_${photo.id}")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Re-analyze photo", tint = LuminousCyan)
                             }
-                            IconButton(onClick = { onDeleteVideo(video.id) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = RoseQuartz)
+                            IconButton(
+                                onClick = { onDeletePhoto(photo.id) },
+                                modifier = Modifier.testTag("settings_delete_photo_${photo.id}")
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete photo", tint = RoseQuartz)
                             }
                         }
                     }
@@ -728,15 +746,19 @@ fun LookAndFeelSubScreen(
             }
 
             OutlinedButton(
-                onClick = { videoPicker.launch(arrayOf("video/*")) },
+                onClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("settings_import_video_button")
+                    .testTag("settings_import_photo_button")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = LuminousCyan)
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = LuminousCyan)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("নতুন MP4 ভিডিও যোগ করুন", color = LuminousCyan)
+                Text("নতুন ছবি যোগ করুন", color = LuminousCyan)
             }
         }
 
@@ -974,7 +996,7 @@ fun AboutSubScreen(
     SubScreenScaffold(title = "Privacy & about", onBack = onBack) {
         SubSectionCard(title = "${config.assistantName} AI Companion") {
             Text(
-                text = "সংস্করণ ২.০ • AI বিশ্লেষিত MP4 ভিডিও কম্প্যানিয়ন, Aurora Orb, রিয়েল-টাইম ভয়েস কল এবং ভিজ্যুয়াল ফোন অটোমেশন।",
+                text = "সংস্করণ ২.০ • AI অ্যানিমেটেড ফটো বডি কম্প্যানিয়ন (লিপ-সিংক ও চোখের পলক), Aurora Orb, রিয়েল-টাইম ভয়েস কল এবং ভিজ্যুয়াল ফোন অটোমেশন।",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )

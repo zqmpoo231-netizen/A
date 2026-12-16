@@ -6,7 +6,7 @@
     <string name="orb_notification_title">Mira is active</string>
     <string name="orb_notification_text">Tap the floating orb anytime to talk or give Mira a phone task.</string>
     <string name="api_setup_title">Connect Mira to Gemini</string>
-    <string name="api_setup_subtitle">Paste your Gemini API key below to unlock live voice calls, 3D lip-sync, web search, and phone control.</string>
+    <string name="api_setup_subtitle">Paste your Gemini API key below to unlock live voice calls, photo lip-sync, web search, and phone control.</string>
     <string name="api_key_label">Gemini API Key</string>
     <string name="api_key_placeholder">AIza...</string>
     <string name="create_api_key_button">Create API Key in App</string>

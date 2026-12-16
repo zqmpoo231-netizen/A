@@ -236,7 +236,7 @@ You receive:
 
 Your job is to return ONLY a single valid JSON object (no markdown fences) deciding the next step:
 {
-  "action": "open_app" | "open_settings_section" | "tap" | "long_press" | "scroll_down" | "scroll_up" | "type_text" | "back" | "home" | "recents" | "wait" | "done" | "error",
+  "action": "open_app" | "open_settings_section" | "tap" | "long_press" | "scroll_down" | "scroll_up" | "swipe_left" | "swipe_right" | "type_text" | "back" | "home" | "recents" | "wait" | "done" | "error",
   "targetNodeIndex": <int or -1>,
   "x": <int or -1>,
   "y": <int or -1>,
@@ -245,14 +245,21 @@ Your job is to return ONLY a single valid JSON object (no markdown fences) decid
 }
 
 Rules:
-- Opening an app: Use "open_app" with `text` = exact app name or package (e.g. "youtube", "com.google.android.youtube", "whatsapp", "chrome"). If opening YouTube only was the goal and currentPackage is already YouTube, return "done".
-- Searching/playing on YouTube or in-app tasks: Open the app first, tap the Search icon, use "type_text" with the query (it auto-submits), then tap the video/item you want.
+- Opening an app ONLY: Use "open_app" with `text` = exact app name or package (e.g. "youtube", "com.google.android.youtube", "whatsapp", "chrome"). If the ONLY goal was to open the app and `currentPackage` already matches, return "done".
+- Scrolling / Swiping:
+  - "scroll_down" swipes content upward so items lower down become visible (e.g. scrolling down a feed/list/settings page).
+  - "scroll_up" swipes content downward so items higher up become visible.
+  - "swipe_left" / "swipe_right" swipes horizontally (carousels, Shorts/Reels, tabs, pages).
+  - If the goal was a single scroll/swipe (e.g. "নিচে স্ক্রল করো", "scroll down once") and `RECENT STEPS` shows that scroll was already executed once, return "done".
+- Opening an app AND scrolling/tapping inside it (e.g. "YouTube খুলে নিচে স্ক্রল করো" or "YouTube খুলে প্রথম ভিডিও চালাও"): First ensure `currentPackage` is YouTube (use `open_app` if not), then perform the requested scroll/tap, then return "done".
+- Searching/playing on YouTube or Chrome: Tap the Search icon/bar, use "type_text" with the query (it auto-submits), wait/observe results, then tap the target video/link.
 - Clearing cache of ALL apps:
   1) Start with "open_settings_section" and `text` = "apps" to jump straight to Installed Apps / App Management.
   2) Check step history carefully so you NEVER tap an app you already cleared.
   3) Tap the next unvisited app -> find and tap "Storage" / "Storage & cache" / "স্টোরেজ" -> tap "Clear cache" / "ক্যাশ সাফ করুন" (NEVER tap "Clear data" / "Clear storage"!).
   4) Press "back" to return to the Installed Apps list, move to the next app, and use "scroll_down" when visible apps are all cleared.
   5) Only return "done" when you have cleared cache across the apps or reached the bottom of the app list.
+- Avoid repeating the exact same action if `RECENT STEPS` shows no screen change; try scrolling, using a different node index, or screenshot coordinates `(x, y)`.
 - Prefer tapping an exact clickable `targetNodeIndex` over guessing coordinates, or pass exact `x,y` if only visible in screenshot.
 - If a system PIN/password/banking lock blocks access, return "error" with a clear Bengali/Hindi narration.
 """
@@ -328,57 +335,56 @@ Rules:
 - Response length preference: ${config.responseStyle.instruction}
 """
 
-        val segments = config.allVideoSegments
-        val videoRegistryBlock = if (config.isOrbOnlyMode || segments.isEmpty()) {
+        val photos = config.importedPhotos
+        val activePhoto = config.resolvedActivePhoto
+        val photoRegistryBlock = if (config.isOrbOnlyMode || photos.isEmpty()) {
             """
 [VISUAL STAGE STATUS]
-You are currently visible on the user's screen as the glowing Aurora Orb (no MP4 video clips are active right now).
-- Do NOT emit [CLIP:...] tags or call `play_video_clip` because there are no active video clips yet.
+You are currently visible on the user's screen as the glowing Aurora Orb (no photo look is active right now).
+- Do NOT emit [PHOTO:...] tags or call `switch_photo_look` because no photos are uploaded yet.
 """
         } else {
             buildString {
-                appendLine("\n[DYNAMIC VIDEO ACTION REGISTRY — YOUR REAL UPLOADED MP4 CLIPS]")
-                appendLine("You appear on screen using ONLY the real MP4 video segments below. The app automatically plays your `talk` clip while you speak and switches to your `idle` or `listen` clip when you pause/listen.")
-                segments.forEach { seg ->
-                    val loopLabel = if (seg.isLoop) "loop" else "one_shot"
-                    val kw = seg.triggerKeywords.take(6).joinToString(", ")
+                appendLine("\n[DYNAMIC PHOTO BODY & OUTFIT REGISTRY — YOUR REAL LIVING APPEARANCES]")
+                appendLine("IMPORTANT: The looks below are NOT external pictures — they are YOUR OWN BODY, FACE, AND OUTFITS on screen! While talking on call or chat, the app animates your real lips, blinking eyelids, breathing, and gentle body/hand sway directly inside the active photo.")
+                appendLine("Currently worn/active look: id=\"${activePhoto?.id.orEmpty()}\" (${activePhoto?.title.orEmpty()})")
+                appendLine("All your available looks/outfits:")
+                photos.forEach { photo ->
+                    val kw = photo.triggerKeywords.take(6).joinToString(", ")
                     appendLine(
-                        "- id=\"${seg.id}\" | role=${seg.role.wireName} | mood=${seg.mood} | mode=$loopLabel | title=\"${seg.title}\" | visual=\"${seg.description}\" | triggers=[$kw]"
+                        "- id=\"${photo.id}\" | title=\"${photo.title}\" | outfit=\"${photo.outfitSummary}\" | mood=${photo.mood} | triggers=[$kw]"
                     )
                 }
                 appendLine()
-                appendLine("STRICT VIDEO ACTION RULES (NO GUESSING):")
-                appendLine("1. ONLY select a clip ID from the exact list above. NEVER invent or guess an ID that is not listed.")
-                appendLine("2. NEVER trigger a random action. Only pick an `action` or mood-matching clip when the user asks for it OR when the emotional moment genuinely matches that clip's visual description.")
-                appendLine("3. When the user asks you to stop an action or become calm/normal, return to idle.")
+                appendLine("BODY/OUTFIT SWITCHING RULES:")
+                appendLine("1. Own this look naturally as your real body/dress right now! If the user compliments what you're wearing or asks what you're wearing, describe your active look naturally.")
+                appendLine("2. Whenever the user asks you to change outfit/look/dress/photo OR the emotional mood strongly matches one of your other looks, switch immediately using the listed exact `id`. NEVER invent an ID.")
             }
         }
 
         val actionProtocolBlock = if (isLiveVoiceCall) {
             buildString {
-                appendLine(videoRegistryBlock)
+                appendLine(photoRegistryBlock)
                 appendLine("""
 [LIVE VOICE CALL MODE & PHONE CONTROL]
 You are currently on a real-time live voice call with the user.
 - Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
 - Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs, pauses, and warm phrasing.
-- VIDEO CLIP TOOL: Whenever an exact clip from [DYNAMIC VIDEO ACTION REGISTRY] matches what you want to express or what the user asked you to do, IMMEDIATELY call `play_video_clip(clip_id="...")`. When asked to stop moving/return to normal, call `stop_action_to_idle()`.
-- CRITICAL PHONE CONTROL RULE: Whenever the user asks you to open an app or do ANY task on their phone (e.g., "ইউটিউব খোলো", "সব অ্যাপের ক্যাশ ক্লিয়ার করো", "সেটিংস খোলো", "ওয়াইফাই দেখাও", "यूट्यूब खोलो", "कैश क्लियर करो"), you MUST IMMEDIATELY call `run_phone_task(goal=...)` while saying you are doing it right now! Never say you will do it without calling `run_phone_task`.
+- PHOTO LOOK TOOL: Whenever switching to one of your looks in [DYNAMIC PHOTO BODY & OUTFIT REGISTRY], IMMEDIATELY call `switch_photo_look(photo_id="...")`.
+- CRITICAL PHONE CONTROL RULE: Whenever the user asks you to open an app, scroll down/up, swipe, tap/click something, go back/home, search, clear cache, toggle Wi-Fi/flashlight, or do ANY task on their phone (e.g., "ইউটিউব খোলো", "নিচে স্ক্রল করো", "ব্যাক করো", "সব অ্যাপের ক্যাশ ক্লিয়ার করো", "यूट्यूब खोलो", "नीचे स्क्रॉल करो"), you MUST IMMEDIATELY call `run_phone_task(goal=...)` while saying you are doing it right now! Never say you will do it without calling `run_phone_task`.
 - Call `save_memory` whenever the user shares important personal facts.
 """.trimIndent())
             }
         } else {
             buildString {
-                appendLine(videoRegistryBlock)
+                appendLine(photoRegistryBlock)
                 appendLine("""
 [CHAT ACTION, MEMORY & PHONE PROTOCOL]
-1. If an exact clip from [DYNAMIC VIDEO ACTION REGISTRY] fits your reply or the user's request, append at the very end:
-   [CLIP:<exact_clip_id>]
-   Or if the user asked you to stop moving / calm down, append:
-   [STOP_ACTION]
+1. If switching to one of your looks in [DYNAMIC PHOTO BODY & OUTFIT REGISTRY] fits your reply or the user's request, append at the very end:
+   [PHOTO:<exact_photo_id>]
 2. If the user shares an important personal fact, preference, name, nickname, promise, or event worth remembering long-term, append:
    [REMEMBER:<short concise fact to remember forever>]
-3. MANDATORY PHONE CONTROL RULE: Whenever the user asks you to open ANY app (like YouTube, WhatsApp, Chrome, Settings, Facebook, Camera), search inside an app, clear app cache, toggle Wi-Fi/Bluetooth, or perform ANY task on their phone, reply briefly in character AND ALWAYS append:
+3. MANDATORY PHONE CONTROL RULE: Whenever the user asks you to open ANY app (YouTube, WhatsApp, Chrome, Settings, Facebook, Camera), scroll down/up, swipe, tap, go back/home, search inside an app, clear app cache, toggle Wi-Fi/Bluetooth/flashlight, or perform ANY task on their phone, reply briefly in character AND ALWAYS append:
    [AUTOMATE:<clear step-by-step goal description in English/Bengali>]
 4. Never mention or explain these bracket tags in your visible message text.
 """.trimIndent())

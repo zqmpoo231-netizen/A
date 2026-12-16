@@ -14,7 +14,7 @@ import com.example.automation.MiraAccessibilityService
 import com.example.automation.MiraAutomationRunner
 import com.example.data.AutomationIntentParser
 import com.example.data.ChatMessage
-import com.example.data.ImportedVideoAsset
+import com.example.data.ImportedPhotoAsset
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
@@ -26,11 +26,10 @@ import com.example.data.MiraResponseStyle
 import com.example.data.MiraSweetVoice
 import com.example.data.MiraThemeStyle
 import com.example.data.MiraVoiceFilter
+import com.example.data.PhotoBodySelector
 import com.example.data.SystemPrompts
-import com.example.data.VideoActionSegment
-import com.example.data.VideoActionSelector
-import com.example.data.VideoClipRole
 import com.example.overlay.MiraOrbService
+import com.example.photo.PhotoRigAnalyzer
 import com.example.voice.MiraVoiceManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,14 +71,11 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private val _memoryFacts = MutableStateFlow<List<MemoryFact>>(emptyList())
     val memoryFacts: StateFlow<List<MemoryFact>> = _memoryFacts.asStateFlow()
 
-    private val _activeActionClipId = MutableStateFlow<String?>(null)
-    val activeActionClipId: StateFlow<String?> = _activeActionClipId.asStateFlow()
+    private val _isAnalyzingPhoto = MutableStateFlow(false)
+    val isAnalyzingPhoto: StateFlow<Boolean> = _isAnalyzingPhoto.asStateFlow()
 
-    private val _isAnalyzingVideo = MutableStateFlow(false)
-    val isAnalyzingVideo: StateFlow<Boolean> = _isAnalyzingVideo.asStateFlow()
-
-    private val _analyzingVideoTitle = MutableStateFlow("")
-    val analyzingVideoTitle: StateFlow<String> = _analyzingVideoTitle.asStateFlow()
+    private val _analyzingPhotoTitle = MutableStateFlow("")
+    val analyzingPhotoTitle: StateFlow<String> = _analyzingPhotoTitle.asStateFlow()
 
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
@@ -129,28 +125,25 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             override fun onMiraTranscript(text: String) {
-                val activeTitle = activeVideoSegment.value?.title
+                val activeTitle = activePhoto.value?.title
                 viewModelScope.launch {
                     appendAndSaveMessage(
                         ChatMessage(
                             id = UUID.randomUUID().toString(),
                             isUser = false,
                             text = text,
-                            videoClipTitle = activeTitle
+                            photoTitle = activeTitle
                         )
                     )
                 }
             }
 
-            override fun onPlayVideoClip(clipId: String) {
-                val exists = config.value.allVideoSegments.any { it.id == clipId }
-                if (exists) {
-                    _activeActionClipId.value = clipId
+            override fun onSwitchPhotoLook(photoId: String) {
+                viewModelScope.launch {
+                    if (config.value.importedPhotos.any { it.id == photoId }) {
+                        repo.setActivePhotoId(photoId)
+                    }
                 }
-            }
-
-            override fun onStopActionToIdle() {
-                _activeActionClipId.value = null
             }
 
             override fun onPhoneTaskCommand(goal: String) {
@@ -234,29 +227,9 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     val isAccessibilityConnected: StateFlow<Boolean> = MiraAccessibilityService.isConnected
     val isOrbRunning: StateFlow<Boolean> = MiraOrbService.isOrbRunning
 
-    val activeVideoSegment: StateFlow<VideoActionSegment?> = combine(
-        config,
-        _activeActionClipId,
-        isSpeaking,
-        isLiveCallActive,
-        isMicMuted
-    ) { cfg, explicitId, speaking, callActive, muted ->
-        if (cfg.isOrbOnlyMode) return@combine null
-        val segments = cfg.allVideoSegments
-        if (segments.isEmpty()) return@combine null
-
-        val explicit = explicitId?.let { id -> segments.firstOrNull { it.id == id } }
-        if (explicit != null) {
-            if (!speaking || explicit.role == VideoClipRole.ACTION || explicit.role == VideoClipRole.TALK) {
-                return@combine explicit
-            }
-        }
-
-        when {
-            speaking -> VideoActionSelector.pickTalkSegment(segments)
-            callActive && !muted -> VideoActionSelector.pickListenSegment(segments)
-            else -> VideoActionSelector.pickIdleSegment(segments)
-        }
+    val activePhoto: StateFlow<ImportedPhotoAsset?> = combine(config) { cfgArr ->
+        val cfg = cfgArr[0]
+        if (cfg.isOrbOnlyMode) null else cfg.resolvedActivePhoto
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     init {
@@ -270,33 +243,98 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 voiceManager.setProximityAutoSwitch(cfg.autoEarpieceOnProximity)
                 liveCallClient.updateVoiceFilter(cfg.voiceFilter)
                 liveCallClient.updateEarpieceRouting(cfg.isEarpieceMode)
-                liveCallClient.updateAvailableSegments(cfg.allVideoSegments)
+                liveCallClient.updateAvailablePhotos(cfg.importedPhotos, cfg.resolvedActivePhoto?.id)
             }
         }
+    }
+
+    fun getPhotoFileForAsset(photoId: String): File? {
+        return repo.getPhotoFile(photoId, config.value.importedPhotos)
+    }
+
+    fun selectActivePhoto(photoId: String) {
         viewModelScope.launch {
-            isSpeaking.collect { speakingNow ->
-                if (!speakingNow) {
-                    val currentId = _activeActionClipId.value ?: return@collect
-                    val currentSeg = config.value.allVideoSegments.firstOrNull { it.id == currentId }
-                    if (currentSeg?.role == VideoClipRole.TALK) {
-                        _activeActionClipId.value = null
-                    }
+            repo.setActivePhotoId(photoId)
+        }
+    }
+
+    fun importPhotoUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            var importedCount = 0
+            for (uri in uris) {
+                val res = repo.importPhotoFromUri(uri)
+                res.onSuccess { asset ->
+                    importedCount++
+                    runAiAnalysisForPhoto(asset)
+                }.onFailure { err ->
+                    _statusBanner.value = "ছবি ইমপোর্ট ব্যর্থ: ${err.localizedMessage}"
                 }
             }
+            if (importedCount > 1) {
+                _statusBanner.value = "${importedCount}টি ছবি প্রাইভেটভাবে যুক্ত ও চেনা হয়েছে!"
+            }
         }
     }
 
-    fun getVideoFileForAsset(videoId: String): File? {
-        return repo.getVideoFile(videoId, config.value.importedVideos)
+    fun reanalyzePhotoWithAi(photoId: String) {
+        val asset = config.value.importedPhotos.firstOrNull { it.id == photoId } ?: return
+        viewModelScope.launch {
+            runAiAnalysisForPhoto(asset)
+        }
     }
 
-    fun getVideoAssetById(videoId: String): ImportedVideoAsset? {
-        return config.value.importedVideos.firstOrNull { it.id == videoId }
+    private suspend fun runAiAnalysisForPhoto(asset: ImportedPhotoAsset) {
+        val cfg = config.value
+        val file = repo.getPhotoFileById(asset.id) ?: return
+
+        _isAnalyzingPhoto.value = true
+        _analyzingPhotoTitle.value = asset.displayName
+
+        if (cfg.apiKey.isBlank()) {
+            val mlRig = PhotoRigAnalyzer.detectFaceRig(file)
+            if (mlRig != null) {
+                repo.updateAnalyzedPhoto(asset.copy(rig = mlRig, analyzedByAi = false))
+            }
+            _isAnalyzingPhoto.value = false
+            _analyzingPhotoTitle.value = ""
+            _statusBanner.value = "\"${asset.displayName}\" যুক্ত হয়েছে! সাজ-পোশাক চেনার জন্য API Key দিন।"
+            return
+        }
+
+        val preferred = cfg.resolvedChatModel.ifBlank { cfg.selectedModel }
+        val analysis = gemini.analyzeBodyPhoto(
+            apiKey = cfg.apiKey,
+            preferredModel = preferred,
+            existingAsset = asset,
+            photoFile = file
+        )
+        _isAnalyzingPhoto.value = false
+        _analyzingPhotoTitle.value = ""
+
+        analysis.onSuccess { updated ->
+            repo.updateAnalyzedPhoto(updated)
+            val faceNote = if (updated.rig.hasFace) "মুখ, চোখ ও ঠোঁট নিখুঁতভাবে চেনা হয়েছে" else "বডি মুভমেন্ট সেট হয়েছে"
+            _statusBanner.value = "\"${updated.title}\" চেনা হয়েছে — $faceNote!"
+        }.onFailure { err ->
+            val mlRig = PhotoRigAnalyzer.detectFaceRig(file)
+            if (mlRig != null) {
+                repo.updateAnalyzedPhoto(asset.copy(rig = mlRig, analyzedByAi = false))
+            }
+            _statusBanner.value = "\"${asset.displayName}\" যুক্ত হয়েছে, তবে AI সাজ বিশ্লেষণ ব্যর্থ: ${err.localizedMessage}"
+        }
     }
 
-    fun onOneShotVideoFinished(segmentId: String) {
-        if (_activeActionClipId.value == segmentId) {
-            _activeActionClipId.value = null
+    fun deleteImportedPhoto(photoId: String) {
+        viewModelScope.launch {
+            repo.deleteImportedPhoto(photoId)
+            _statusBanner.value = "ছবি মুছে ফেলা হয়েছে।"
+        }
+    }
+
+    fun setUseOrbOnly(orbOnly: Boolean) {
+        viewModelScope.launch {
+            repo.setUseOrbOnly(orbOnly)
         }
     }
 
@@ -354,75 +392,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         activeCameraProvider = provider
     }
 
-    fun importVideoUri(uri: Uri) {
-        viewModelScope.launch {
-            val copyResult = repo.copyVideoFromUri(uri)
-            copyResult.onSuccess { asset ->
-                _activeActionClipId.value = null
-                runAiAnalysisForAsset(asset)
-            }.onFailure { err ->
-                _statusBanner.value = "ভিডিও ইমপোর্ট ব্যর্থ: ${err.localizedMessage}"
-            }
-        }
-    }
-
-    fun reanalyzeVideoWithAi(videoId: String) {
-        val asset = config.value.importedVideos.firstOrNull { it.id == videoId } ?: return
-        viewModelScope.launch {
-            runAiAnalysisForAsset(asset)
-        }
-    }
-
-    private suspend fun runAiAnalysisForAsset(asset: ImportedVideoAsset) {
-        val cfg = config.value
-        val file = repo.getVideoFileById(asset.id) ?: return
-        if (cfg.apiKey.isBlank()) {
-            _statusBanner.value = "\"${asset.displayName}\" যুক্ত হয়েছে! AI অ্যাকশন বিশ্লেষণের জন্য API Key দিন।"
-            return
-        }
-
-        _isAnalyzingVideo.value = true
-        _analyzingVideoTitle.value = asset.displayName
-        val preferred = cfg.resolvedChatModel.ifBlank { cfg.selectedModel }
-        val analysis = gemini.analyzeVideoActions(
-            apiKey = cfg.apiKey,
-            preferredModel = preferred,
-            videoId = asset.id,
-            videoFile = file,
-            displayName = asset.displayName,
-            durationMs = asset.durationMs
-        )
-        _isAnalyzingVideo.value = false
-        _analyzingVideoTitle.value = ""
-
-        analysis.onSuccess { segments ->
-            repo.updateVideoAnalysis(asset.id, segments, analyzedByAi = true)
-            _statusBanner.value = "\"${asset.displayName}\"-এ ${segments.size}টি অ্যাকশন AI অটোমেটিক শনাক্ত করেছে!"
-        }.onFailure { err ->
-            _statusBanner.value = "\"${asset.displayName}\" যুক্ত হয়েছে, তবে AI বিশ্লেষণ ব্যর্থ: ${err.localizedMessage}"
-        }
-    }
-
-    fun deleteImportedVideo(videoId: String) {
-        viewModelScope.launch {
-            val currentClip = _activeActionClipId.value
-            if (currentClip != null && config.value.importedVideos.firstOrNull { it.id == videoId }
-                    ?.segments?.any { it.id == currentClip } == true
-            ) {
-                _activeActionClipId.value = null
-            }
-            repo.deleteImportedVideo(videoId)
-            _statusBanner.value = "ভিডিও মুছে ফেলা হয়েছে।"
-        }
-    }
-
-    fun setUseOrbOnly(orbOnly: Boolean) {
-        viewModelScope.launch {
-            if (orbOnly) _activeActionClipId.value = null
-            repo.setUseOrbOnly(orbOnly)
-        }
-    }
-
     fun toggleLiveCall(cameraProvider: (() -> Bitmap?)? = null) {
         if (cameraProvider != null) activeCameraProvider = cameraProvider
         if (isLiveCallActive.value) {
@@ -474,7 +443,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 earpieceMode = cfg.isEarpieceMode,
                 voiceVolume = cfg.voiceVolume,
                 voiceFilter = cfg.voiceFilter,
-                videoSegments = cfg.allVideoSegments
+                photos = cfg.importedPhotos,
+                activePhotoId = cfg.resolvedActivePhoto?.id
             )
         }
     }
@@ -484,7 +454,6 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         liveCallClient.stopSession()
         voiceManager.stopListening()
         voiceManager.stopSpeaking()
-        _activeActionClipId.value = null
     }
 
     fun toggleCallMute() {
@@ -534,12 +503,10 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         val clean = text.trim()
         if (clean.isBlank()) return
 
-        val segments = config.value.allVideoSegments
-        if (VideoActionSelector.isStopCommand(clean)) {
-            _activeActionClipId.value = null
-        } else {
-            VideoActionSelector.findExplicitSegmentMatch(clean, segments)?.let { matched ->
-                _activeActionClipId.value = matched.id
+        val cfg = config.value
+        PhotoBodySelector.findMatchingPhoto(clean, cfg.importedPhotos, cfg.resolvedActivePhoto?.id)?.let { matched ->
+            viewModelScope.launch {
+                repo.setActivePhotoId(matched.id)
             }
         }
 
@@ -591,14 +558,12 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
 
             _isThinking.value = false
             result.onSuccess { res ->
-                var selectedClipTitle: String? = null
-                if (res.stopAction) {
-                    _activeActionClipId.value = null
-                } else if (!res.videoClipId.isNullOrBlank()) {
-                    val matched = cfg.allVideoSegments.firstOrNull { it.id == res.videoClipId }
+                var selectedLookTitle: String? = null
+                if (!res.photoLookId.isNullOrBlank()) {
+                    val matched = cfg.importedPhotos.firstOrNull { it.id == res.photoLookId }
                     if (matched != null) {
-                        _activeActionClipId.value = matched.id
-                        selectedClipTitle = matched.title
+                        repo.setActivePhotoId(matched.id)
+                        selectedLookTitle = matched.title
                     }
                 }
 
@@ -614,7 +579,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                     id = UUID.randomUUID().toString(),
                     isUser = false,
                     text = res.cleanReply,
-                    videoClipTitle = selectedClipTitle,
+                    photoTitle = selectedLookTitle,
                     searchSources = res.searchSources,
                     automationTask = res.automationGoal
                 )
@@ -687,6 +652,8 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private fun normalizeAutomationDedupKey(raw: String): String {
         val lower = raw.trim().lowercase()
         return when {
+            lower.contains("স্ক্রল") || lower.contains("scroll") || lower.contains("সোয়াইপ") || lower.contains("swipe") ->
+                "scroll_${System.currentTimeMillis() / 1500}" // allow back-to-back manual scroll requests quickly!
             lower.contains("youtube") || lower.contains("ইউটিউব") || lower.contains("यूट्यूब") -> "youtube:${lower.takeLast(12)}"
             lower.contains("ক্যাশ") || lower.contains("cache") || lower.contains("कैश") -> "cache_clear"
             else -> lower.replace(Regex("[।.,!?\\s]+"), " ").trim()
@@ -700,13 +667,13 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         if (MiraAutomationRunner.state.value.isRunning &&
             lastAutomationKey == dedupKey &&
-            now - lastAutomationTriggerMs < 5000L
+            now - lastAutomationTriggerMs < 4000L
         ) {
             return
         }
         if (!MiraAutomationRunner.state.value.isRunning &&
             lastAutomationKey == dedupKey &&
-            now - lastAutomationTriggerMs < 3500L
+            now - lastAutomationTriggerMs < 2000L
         ) {
             return
         }
@@ -722,12 +689,7 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             model = preferred
         ) { summary ->
             if (cfg.enableAutoSpeak && !isLiveCallActive.value) {
-                voiceManager.speak(
-                    text = summary,
-                    pitch = cfg.voicePitch,
-                    speed = cfg.voiceSpeed,
-                    languageTag = cfg.selectedLanguage.bcp47
-                )
+                speakWithSweetFallback(cfg, summary) {}
             }
         }
     }

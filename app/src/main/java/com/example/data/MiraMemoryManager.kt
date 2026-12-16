@@ -43,7 +43,7 @@ class MiraMemoryManager(private val context: Context) {
                             id = o.optString("id", UUID.randomUUID().toString()),
                             isUser = o.optBoolean("isUser", true),
                             text = o.optString("text", ""),
-                            videoClipTitle = o.optString("videoClipTitle", "").takeIf { it.isNotBlank() },
+                            photoTitle = o.optString("photoTitle", o.optString("videoClipTitle", "")).takeIf { it.isNotBlank() },
                             searchSources = sources,
                             automationTask = o.optString("automationTask", "").takeIf { it.isNotBlank() },
                             timestamp = o.optLong("timestamp", System.currentTimeMillis())
@@ -64,7 +64,7 @@ class MiraMemoryManager(private val context: Context) {
                         put("id", msg.id)
                         put("isUser", msg.isUser)
                         put("text", msg.text)
-                        put("videoClipTitle", msg.videoClipTitle ?: "")
+                        put("photoTitle", msg.photoTitle ?: "")
                         put("searchSources", JSONArray(msg.searchSources))
                         put("automationTask", msg.automationTask ?: "")
                         put("timestamp", msg.timestamp)

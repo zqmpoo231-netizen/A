@@ -4,19 +4,21 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,16 +37,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
@@ -72,6 +75,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,12 +86,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.ai.LiveCallStatus
 import com.example.automation.AutomationState
-import com.example.data.ImportedVideoAsset
+import com.example.data.ImportedPhotoAsset
 import com.example.data.MiraConfig
 import com.example.data.MiraLanguage
 import com.example.data.MiraMode
-import com.example.data.VideoActionSegment
 import com.example.overlay.MiraOrbService
+import com.example.photo.PhotoBodyStageView
 import com.example.ui.components.CameraPreviewBox
 import com.example.ui.components.GlowingMicOrb
 import com.example.ui.components.HeroAuroraOrb
@@ -101,19 +106,20 @@ import com.example.ui.theme.RoseQuartz
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.WarningAmber
-import com.example.video.Mp4StageView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LiveStageScreen(
     config: MiraConfig,
-    activeVideoSegment: VideoActionSegment?,
-    activeVideoFile: File?,
-    activeVideoAsset: ImportedVideoAsset?,
-    isAnalyzingVideo: Boolean,
-    analyzingVideoTitle: String,
+    activePhoto: ImportedPhotoAsset?,
+    activePhotoFile: File?,
+    getPhotoFile: (String) -> File?,
+    isAnalyzingPhoto: Boolean,
+    analyzingPhotoTitle: String,
     isLiveCallActive: Boolean,
     callStatus: LiveCallStatus,
     isMicMuted: Boolean,
@@ -126,7 +132,7 @@ fun LiveStageScreen(
     isOrbRunning: Boolean,
     cameraVisionEnabled: Boolean,
     isEarpieceActive: Boolean,
-    onOneShotVideoFinished: (String) -> Unit,
+    onSelectActivePhoto: (String) -> Unit,
     onSendMessage: (String, Bitmap?) -> Unit,
     onToggleLiveCall: ((() -> Bitmap?)?) -> Unit,
     onToggleCallMute: () -> Unit,
@@ -134,9 +140,9 @@ fun LiveStageScreen(
     onToggleCamera: (Boolean) -> Unit,
     onRegisterCameraProvider: ((() -> Bitmap?)?) -> Unit,
     onSendLiveCameraFrame: () -> Unit,
-    onImportVideoUri: (Uri) -> Unit,
-    onReanalyzeVideo: (String) -> Unit,
-    onDeleteVideo: (String) -> Unit,
+    onImportPhotoUris: (List<Uri>) -> Unit,
+    onReanalyzePhoto: (String) -> Unit,
+    onDeletePhoto: (String) -> Unit,
     onSetUseOrbOnly: (Boolean) -> Unit,
     onStopAutomation: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -149,12 +155,12 @@ fun LiveStageScreen(
     var snapshotProvider by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
 
     val isHindi = config.selectedLanguage == MiraLanguage.HINDI
-    val showOrbOnly = config.isOrbOnlyMode || activeVideoSegment == null || activeVideoFile == null
+    val showOrbOnly = config.isOrbOnlyMode || activePhoto == null || activePhotoFile == null
 
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) onImportVideoUri(uri)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12)
+    ) { uris ->
+        if (uris.isNotEmpty()) onImportPhotoUris(uris)
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -214,7 +220,7 @@ fun LiveStageScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // 1. Center Multi-Color Hero Aurora Orb OR Seamless Dual-ExoPlayer MP4 Companion Stage
+        // 1. Center Multi-Color Hero Aurora Orb OR Real Pixel-Mesh Photo Body Companion Stage
         if (showOrbOnly) {
             Box(
                 modifier = Modifier
@@ -257,11 +263,13 @@ fun LiveStageScreen(
                 }
             }
         } else {
-            Mp4StageView(
-                segment = activeVideoSegment,
-                videoFile = activeVideoFile,
-                totalVideoDurationMs = activeVideoAsset?.durationMs ?: 0L,
-                onOneShotFinished = onOneShotVideoFinished,
+            PhotoBodyStageView(
+                photoAsset = activePhoto,
+                photoFile = activePhotoFile,
+                isSpeaking = isSpeaking,
+                isListening = isLiveCallActive && !isMicMuted && !isSpeaking,
+                speechIntensity = speechIntensity,
+                reduceMotion = config.reduceMotion,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -345,17 +353,18 @@ fun LiveStageScreen(
                 Surface(
                     shape = CircleShape,
                     color = MidnightSurface.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, SubtleBorder)
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.size(48.dp)
                 ) {
                     IconButton(
                         onClick = { showStageToolsSheet = true },
                         modifier = Modifier
-                            .size(42.dp)
+                            .fillMaxSize()
                             .testTag("open_stage_tools_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Video Library and Stage Tools",
+                            contentDescription = "Photo Library and Stage Tools",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
@@ -363,7 +372,7 @@ fun LiveStageScreen(
                 }
             }
 
-            AnimatedVisibility(visible = isAnalyzingVideo) {
+            AnimatedVisibility(visible = isAnalyzingPhoto) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MidnightSurface.copy(alpha = 0.94f),
@@ -382,9 +391,9 @@ fun LiveStageScreen(
                         )
                         Text(
                             text = if (isHindi) {
-                                "AI वीडियो के एक्शन पहचान रहा है ($analyzingVideoTitle)..."
+                                "AI आपकी फोटो और होंठ-आंखें पहचान रही है ($analyzingPhotoTitle)..."
                             } else {
-                                "AI ভিডিওর অ্যাকশন শনাক্ত করছে ($analyzingVideoTitle)..."
+                                "AI ছবির সাজ, চোখ ও ঠোঁট নিখুঁতভাবে চিনে নিচ্ছে ($analyzingPhotoTitle)..."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White,
@@ -474,7 +483,7 @@ fun LiveStageScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onDismissBanner, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = onDismissBanner) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Dismiss message",
@@ -631,7 +640,7 @@ fun LiveStageScreen(
                         Surface(
                             shape = CircleShape,
                             color = LiaViolet,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             IconButton(
                                 onClick = {
@@ -641,7 +650,9 @@ fun LiveStageScreen(
                                         onSendMessage(msg, snapshotProvider?.invoke())
                                     }
                                 },
-                                modifier = Modifier.testTag("send_message_button")
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("send_message_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -654,7 +665,7 @@ fun LiveStageScreen(
                     }
                 }
 
-                // Slim bottom quick pills (Chat, Videos, Camera)
+                // Slim bottom quick pills (Chat, Photos, Camera)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
@@ -667,13 +678,13 @@ fun LiveStageScreen(
                         onClick = onNavigateToChat
                     )
                     QuickStageChip(
-                        icon = if (config.importedVideos.isEmpty()) Icons.Rounded.FileUpload else Icons.Rounded.Movie,
+                        icon = if (config.importedPhotos.isEmpty()) Icons.Rounded.AddPhotoAlternate else Icons.Rounded.Collections,
                         label = when {
-                            config.importedVideos.isEmpty() -> if (isHindi) "MP4 जोड़ें" else "ভিডিও যোগ"
-                            else -> if (isHindi) "${config.importedVideos.size} वीडियो" else "${config.importedVideos.size}টি ভিডিও"
+                            config.importedPhotos.isEmpty() -> if (isHindi) "फोटो जोड़ें" else "ছবি যোগ"
+                            else -> if (isHindi) "${config.importedPhotos.size} फोटो" else "${config.importedPhotos.size}টি ছবি"
                         },
                         active = !showOrbOnly,
-                        tag = "quick_video_chip",
+                        tag = "quick_photo_chip",
                         onClick = { showStageToolsSheet = true }
                     )
                     QuickStageChip(
@@ -708,7 +719,7 @@ fun LiveStageScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 540.dp)
+                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
@@ -720,12 +731,12 @@ fun LiveStageScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isHindi) "AI MP4 वीडियो लाइब्रेरी" else "AI MP4 ভিডিও লাইব্রেরি",
+                        text = if (isHindi) "Mira फोटो बॉडी लाइब्रेरी" else "মীরার সাজ ও ফটো লাইব্রেরি",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${config.importedVideos.size} ভিডিও • ${config.allVideoSegments.size} অ্যাকশন",
+                        text = "${config.importedPhotos.size}টি ছবি",
                         style = MaterialTheme.typography.labelSmall,
                         color = SuccessMint
                     )
@@ -739,9 +750,9 @@ fun LiveStageScreen(
                 ) {
                     Text(
                         text = if (isHindi) {
-                            "जितने चाहें MP4 वीडियो जोड़ें। AI खुद हर वीडियो के एक्शन और समय पहचान लेगी और आपकी बातों के हिसाब से सही क्लिप चलाएगी—कोई मैनुअल स्लाइडर नहीं।"
+                            "कोई भी छोटी या बड़ी फोटो जोड़ें — ऐप के अंदर सुरक्षित रहेगी (गैलरी से डिलीट करने पर भी चलेगी)। AI खुद चेहरा, आंख, होंठ और कपड़े पहचानकर उसी फोटो से असली लिप-सिंक, पलक झपकाना और हल्की बॉडी हलचल करेगी।"
                         } else {
-                            "যত খুশি MP4 ভিডিও যোগ করুন। AI নিজেই প্রতিটি ভিডিওর অ্যাকশন ও সময় চিনে নিবে এবং আপনার কথা বলার সাথে মিলিয়ে ঠিক সময়মতো অ্যাকশন চালাবে—হাত দিয়ে টানার দরকার নেই।"
+                            "যেকোনো ছোট বা বড় ছবি যোগ করুন — ছবিগুলো অ্যাপের ভেতরেই নিরাপদে জমা থাকবে (ফোনের গ্যালারি থেকে ডিলিট করলেও চলবে)। AI নিজেই প্রতিটি ছবির পোশাক, চোখ ও ঠোঁট চিনে ফটোর আসল মুখ দিয়েই লিপ-সিংক, চোখের পলক ও শরীর দোলানো চালাবে!"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -753,23 +764,25 @@ fun LiveStageScreen(
                     OutlinedButton(
                         onClick = {
                             showStageToolsSheet = false
-                            videoPickerLauncher.launch(arrayOf("video/*"))
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("import_video_button")
+                            .testTag("import_photo_button")
                     ) {
-                        Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = LuminousCyan)
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = LuminousCyan)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isHindi) "नया MP4 जोड़ें" else "নতুন MP4 যোগ",
+                            text = if (isHindi) "फोटो जोड़ें" else "ছবি যোগ করুন",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    if (config.importedVideos.isNotEmpty()) {
+                    if (config.importedPhotos.isNotEmpty()) {
                         OutlinedButton(
                             onClick = {
                                 onSetUseOrbOnly(!config.useOrbOnly)
@@ -778,12 +791,12 @@ fun LiveStageScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("toggle_orb_video_mode_button")
+                                .testTag("toggle_orb_photo_mode_button")
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoseQuartz)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (config.useOrbOnly) "ভিডিও চালু" else "Aurora Orb",
+                                text = if (config.useOrbOnly) "ফটো বডি চালু" else "Aurora Orb",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -791,93 +804,113 @@ fun LiveStageScreen(
                     }
                 }
 
-                if (config.importedVideos.isNotEmpty()) {
+                if (config.importedPhotos.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        config.importedVideos.forEach { video ->
+                        config.importedPhotos.forEach { photo ->
+                            val isSelected = !config.isOrbOnlyMode && config.resolvedActivePhoto?.id == photo.id
+                            val photoFile = remember(photo.id, photo.fileName) { getPhotoFile(photo.id) }
+                            var thumbBmp by remember(photo.id, photoFile?.absolutePath) { mutableStateOf<Bitmap?>(null) }
+
+                            LaunchedEffect(photo.id, photoFile?.absolutePath) {
+                                thumbBmp = if (photoFile != null && photoFile.exists()) {
+                                    withContext(Dispatchers.IO) { decodeThumb(photoFile) }
+                                } else null
+                            }
+
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = ElevatedGlass,
-                                border = BorderStroke(1.dp, SubtleBorder),
-                                modifier = Modifier.fillMaxWidth()
+                                color = if (isSelected) LiaViolet.copy(alpha = 0.22f) else ElevatedGlass,
+                                border = BorderStroke(1.dp, if (isSelected) LiaGlowViolet else SubtleBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectActivePhoto(photo.id)
+                                        showStageToolsSheet = false
+                                    }
+                                    .testTag("photo_item_${photo.id}")
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(ObsidianNight),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Movie,
-                                            contentDescription = null,
-                                            tint = LuminousCyan,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        val bmp = thumbBmp
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = photo.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Collections, contentDescription = null, tint = LuminousCyan)
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                text = video.displayName,
+                                                text = photo.title,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = Color.White,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            val sec = "%.1fs".format(video.durationMs / 1000f)
-                                            Text(
-                                                text = if (video.analyzedByAi) {
-                                                    "$sec • AI শনাক্ত ${video.segments.size}টি অ্যাকশন"
-                                                } else {
-                                                    "$sec • AI বিশ্লেষণ বাকি (রিফ্রেশ ট্যাপ করুন)"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (video.analyzedByAi) SuccessMint else WarningAmber
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onReanalyzeVideo(video.id) },
-                                            modifier = Modifier.testTag("reanalyze_video_${video.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Refresh,
-                                                contentDescription = "Re-analyze video with AI",
-                                                tint = LuminousCyan,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onDeleteVideo(video.id) },
-                                            modifier = Modifier.testTag("delete_video_${video.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Delete video",
-                                                tint = RoseQuartz,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        video.segments.forEach { seg ->
-                                            val startSec = "%.1f".format(seg.startMs / 1000f)
-                                            val endSec = "%.1f".format(seg.endMs / 1000f)
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = LiaViolet.copy(alpha = 0.22f),
-                                                border = BorderStroke(1.dp, LiaGlowViolet.copy(alpha = 0.5f))
-                                            ) {
-                                                Text(
-                                                    text = "${seg.title} (${startSec}–${endSec}s)",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            if (isSelected) {
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Active look",
+                                                    tint = SuccessMint,
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                         }
+                                        Text(
+                                            text = photo.outfitSummary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                photo.analyzedByAi && photo.rig.hasFace -> "✓ AI চেনা + লিপ-সিংক ও চোখের পলক রেডি"
+                                                photo.analyzedByAi -> "✓ AI চেনা (বডি ও নিঃশ্বাস রেডি)"
+                                                else -> "AI বিশ্লেষণ বাকি (রিফ্রেশ ট্যাপ করুন)"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (photo.analyzedByAi) SuccessMint else WarningAmber
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onReanalyzePhoto(photo.id) },
+                                        modifier = Modifier.testTag("reanalyze_photo_${photo.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Re-analyze photo with AI",
+                                            tint = LuminousCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeletePhoto(photo.id) },
+                                        modifier = Modifier.testTag("delete_photo_${photo.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete photo",
+                                            tint = RoseQuartz,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
@@ -913,6 +946,21 @@ fun LiveStageScreen(
             }
         }
     }
+}
+
+private fun decodeThumb(file: File): Bitmap? {
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        var sample = 1
+        while ((opts.outWidth / sample) > 220 || (opts.outHeight / sample) > 220) {
+            sample *= 2
+        }
+        BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+    }.getOrNull()
 }
 
 @Composable

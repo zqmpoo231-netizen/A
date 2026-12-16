@@ -115,9 +115,9 @@ class MainActivity : ComponentActivity() {
 
                 val messages by viewModel.messages.collectAsStateWithLifecycle()
                 val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
-                val activeVideoSegment by viewModel.activeVideoSegment.collectAsStateWithLifecycle()
-                val isAnalyzingVideo by viewModel.isAnalyzingVideo.collectAsStateWithLifecycle()
-                val analyzingVideoTitle by viewModel.analyzingVideoTitle.collectAsStateWithLifecycle()
+                val activePhoto by viewModel.activePhoto.collectAsStateWithLifecycle()
+                val isAnalyzingPhoto by viewModel.isAnalyzingPhoto.collectAsStateWithLifecycle()
+                val analyzingPhotoTitle by viewModel.analyzingPhotoTitle.collectAsStateWithLifecycle()
                 val isLiveCallActive by viewModel.isLiveCallActive.collectAsStateWithLifecycle()
                 val callStatus by viewModel.callStatus.collectAsStateWithLifecycle()
                 val isMicMuted by viewModel.isMicMuted.collectAsStateWithLifecycle()
@@ -250,16 +250,15 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable(MiraRoutes.STAGE) {
-                            val activeSeg = activeVideoSegment
-                            val activeVideoAsset = activeSeg?.let { viewModel.getVideoAssetById(it.videoId) }
-                            val activeVideoFile = activeSeg?.let { viewModel.getVideoFileForAsset(it.videoId) }
+                            val currentPhoto = activePhoto
+                            val activePhotoFile = currentPhoto?.let { viewModel.getPhotoFileForAsset(it.id) }
                             LiveStageScreen(
                                 config = config,
-                                activeVideoSegment = activeSeg,
-                                activeVideoFile = activeVideoFile,
-                                activeVideoAsset = activeVideoAsset,
-                                isAnalyzingVideo = isAnalyzingVideo,
-                                analyzingVideoTitle = analyzingVideoTitle,
+                                activePhoto = currentPhoto,
+                                activePhotoFile = activePhotoFile,
+                                getPhotoFile = viewModel::getPhotoFileForAsset,
+                                isAnalyzingPhoto = isAnalyzingPhoto,
+                                analyzingPhotoTitle = analyzingPhotoTitle,
                                 isLiveCallActive = isLiveCallActive,
                                 callStatus = callStatus,
                                 isMicMuted = isMicMuted,
@@ -272,7 +271,7 @@ class MainActivity : ComponentActivity() {
                                 isOrbRunning = isOrbRunning,
                                 cameraVisionEnabled = cameraVisionEnabled,
                                 isEarpieceActive = isEarpieceActive,
-                                onOneShotVideoFinished = viewModel::onOneShotVideoFinished,
+                                onSelectActivePhoto = viewModel::selectActivePhoto,
                                 onSendMessage = viewModel::sendMessage,
                                 onToggleLiveCall = viewModel::toggleLiveCall,
                                 onToggleCallMute = viewModel::toggleCallMute,
@@ -280,9 +279,9 @@ class MainActivity : ComponentActivity() {
                                 onToggleCamera = viewModel::setCameraVision,
                                 onRegisterCameraProvider = viewModel::registerCameraSnapshotProvider,
                                 onSendLiveCameraFrame = viewModel::pushLiveCameraFrameIfReady,
-                                onImportVideoUri = viewModel::importVideoUri,
-                                onReanalyzeVideo = viewModel::reanalyzeVideoWithAi,
-                                onDeleteVideo = viewModel::deleteImportedVideo,
+                                onImportPhotoUris = viewModel::importPhotoUris,
+                                onReanalyzePhoto = viewModel::reanalyzePhotoWithAi,
+                                onDeletePhoto = viewModel::deleteImportedPhoto,
                                 onSetUseOrbOnly = viewModel::setUseOrbOnly,
                                 onStopAutomation = viewModel::stopAutomationTask,
                                 onDismissBanner = viewModel::clearBanner,
@@ -399,9 +398,10 @@ class MainActivity : ComponentActivity() {
                                 onSetOrbStyle = viewModel::setOrbStyle,
                                 onSetReduceMotion = viewModel::setReduceMotion,
                                 onSetUseOrbOnly = viewModel::setUseOrbOnly,
-                                onReanalyzeVideo = viewModel::reanalyzeVideoWithAi,
-                                onDeleteVideo = viewModel::deleteImportedVideo,
-                                onImportVideoUri = viewModel::importVideoUri,
+                                onSelectActivePhoto = viewModel::selectActivePhoto,
+                                onReanalyzePhoto = viewModel::reanalyzePhotoWithAi,
+                                onDeletePhoto = viewModel::deleteImportedPhoto,
+                                onImportPhotoUris = viewModel::importPhotoUris,
                                 onBack = { navController.popBackStack() }
                             )
                         }

@@ -101,7 +101,7 @@ object MiraAutomationRunner {
             maxSteps = if (cleanGoal.lowercase().let {
                     it.contains("ক্যাশ") || it.contains("कैश") || it.contains("cache") || it.contains("সব")
                 }
-            ) 100 else 35
+            ) 100 else 30
             initialLog = "শুরু করছি: $cleanGoal"
         }
 
@@ -110,6 +110,8 @@ object MiraAutomationRunner {
             val stepHistory = mutableListOf<String>()
             val logs = mutableListOf(initialLog)
             val installedApps = service.getInstalledAppsSample()
+            var lastSignature = ""
+            var repeatedSameSignatureCount = 0
 
             _state.value = AutomationState(
                 isRunning = true,
@@ -163,6 +165,17 @@ object MiraAutomationRunner {
                     logs = logs.toList()
                 )
 
+                val signature = "${snapshot.packageName}|${plan.action}|${plan.targetNodeIndex}|${snapshot.dump.take(140)}"
+                if (signature == lastSignature) {
+                    repeatedSameSignatureCount++
+                    if (repeatedSameSignatureCount >= 2) {
+                        stepHistory.add("HINT: Screen did not change after repeating ${plan.action}. Try scrolling, back, or different target coordinates.")
+                    }
+                } else {
+                    repeatedSameSignatureCount = 0
+                }
+                lastSignature = signature
+
                 when (plan.action.lowercase()) {
                     "done" -> {
                         finalSummary = plan.narration.ifBlank { "সব কাজ সম্পূর্ণ হয়েছে!" }
@@ -187,7 +200,7 @@ object MiraAutomationRunner {
                     "open_app" -> {
                         val launched = service.launchAppByQuery(plan.text)
                         if (!launched) {
-                            stepHistory.add("Failed to launch '${plan.text}'. Try exact label/package or home+drawer.")
+                            stepHistory.add("Failed to launch '${plan.text}'. Try exact label/package from INSTALLED APPS.")
                         }
                         delay(1500)
                     }
@@ -201,52 +214,65 @@ object MiraAutomationRunner {
                         val node = snapshot.targets.getOrNull(plan.targetNodeIndex)
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
-                        service.performTap(tx, ty)
-                        delay(1150)
+                        val tapped = service.performSmartTap(plan.targetNodeIndex, tx, ty)
+                        if (!tapped) {
+                            stepHistory.add("Tap at ($tx,$ty) had no effect.")
+                        }
+                        delay(850)
                     }
 
                     "long_press" -> {
                         val node = snapshot.targets.getOrNull(plan.targetNodeIndex)
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
-                        service.performLongPress(tx, ty)
-                        delay(1200)
+                        service.performLongPressAwait(tx, ty)
+                        delay(900)
                     }
 
                     "scroll_down" -> {
-                        service.performScroll(down = true)
-                        delay(1050)
+                        service.performReliableScroll(ScrollDirection.DOWN)
+                        delay(750)
                     }
 
                     "scroll_up" -> {
-                        service.performScroll(down = false)
-                        delay(1050)
+                        service.performReliableScroll(ScrollDirection.UP)
+                        delay(750)
+                    }
+
+                    "swipe_left" -> {
+                        service.performReliableScroll(ScrollDirection.LEFT)
+                        delay(750)
+                    }
+
+                    "swipe_right" -> {
+                        service.performReliableScroll(ScrollDirection.RIGHT)
+                        delay(750)
                     }
 
                     "type_text" -> {
                         val node = snapshot.targets.getOrNull(plan.targetNodeIndex)
                         val tx = node?.centerX ?: plan.x
                         val ty = node?.centerY ?: plan.y
-                        service.performTypeText(tx, ty, plan.text)
-                        delay(1200)
+                        service.performTypeTextAwait(tx, ty, plan.text)
+                        delay(950)
                     }
 
                     "back" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        delay(950)
+                        delay(850)
                     }
 
                     "home" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                        delay(1000)
+                        delay(950)
                     }
 
                     "recents" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                        delay(1000)
+                        delay(950)
                     }
 
-                    else -> delay(1100)
+                    else -> delay(950)
                 }
             }
 

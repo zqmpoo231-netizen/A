@@ -184,41 +184,56 @@ enum class MiraResponseStyle(val id: String, val title: String, val instruction:
     }
 }
 
-enum class VideoClipRole(val wireName: String, val labelBn: String, val labelHi: String) {
-    IDLE("idle", "স্বাভাবিক / অপেক্ষা", "सामान्य / इंतज़ार"),
-    TALK("talk", "কথা বলা", "बात करना"),
-    LISTEN("listen", "মনোযোগে শোনা", "ध्यान से सुनना"),
-    ACTION("action", "অ্যাকশন", "एक्शन");
-
-    companion object {
-        fun fromWire(value: String?): VideoClipRole = when (value?.trim()?.lowercase()) {
-            "idle" -> IDLE
-            "talk", "talking", "speak", "speaking" -> TALK
-            "listen", "listening" -> LISTEN
-            else -> ACTION
-        }
-    }
-}
-
-data class VideoActionSegment(
-    val id: String,
-    val videoId: String,
-    val role: VideoClipRole,
-    val title: String,
-    val description: String,
-    val mood: String = "neutral",
-    val startMs: Long = 0L,
-    val endMs: Long = 0L,
-    val isLoop: Boolean = true,
-    val triggerKeywords: List<String> = emptyList()
+/**
+ * Exact normalized [0f..1f] coordinates extracted from the EXIF-normalized upright bitmap itself
+ * using on-device ML Kit Face Contours + Gemini Vision body anchors.
+ * Zero separate/fake overlays are ever drawn — PhotoBodyStageView uses ONLY these coordinates
+ * to deform the photo's own pixels cleanly.
+ */
+data class PhotoRigData(
+    val hasFace: Boolean = false,
+    val faceCenterX: Float = 0.5f,
+    val faceCenterY: Float = 0.30f,
+    val faceWidth: Float = 0.24f,
+    val faceHeight: Float = 0.28f,
+    val leftEyeX: Float = 0f,
+    val leftEyeY: Float = 0f,
+    val leftEyeRx: Float = 0f,
+    val leftEyeRy: Float = 0f,
+    val rightEyeX: Float = 0f,
+    val rightEyeY: Float = 0f,
+    val rightEyeRx: Float = 0f,
+    val rightEyeRy: Float = 0f,
+    val noseBottomY: Float = 0f,
+    val mouthCenterX: Float = 0f,
+    val mouthCenterY: Float = 0f,
+    val upperLipY: Float = 0f,
+    val lowerLipY: Float = 0f,
+    val mouthHalfWidth: Float = 0f,
+    val chinY: Float = 0f,
+    val shoulderY: Float = 0.54f,
+    val torsoBottomY: Float = 0.88f,
+    val hasLeftHand: Boolean = false,
+    val leftHandX: Float = 0.28f,
+    val leftHandY: Float = 0.72f,
+    val hasRightHand: Boolean = false,
+    val rightHandX: Float = 0.72f,
+    val rightHandY: Float = 0.72f,
+    val headRollDeg: Float = 0f,
+    val isMlKitVerified: Boolean = false
 )
 
-data class ImportedVideoAsset(
+data class ImportedPhotoAsset(
     val id: String,
     val displayName: String,
     val fileName: String,
-    val durationMs: Long,
-    val segments: List<VideoActionSegment>,
+    val width: Int,
+    val height: Int,
+    val title: String,
+    val outfitSummary: String,
+    val mood: String = "neutral",
+    val triggerKeywords: List<String> = emptyList(),
+    val rig: PhotoRigData = PhotoRigData(),
     val analyzedByAi: Boolean = false,
     val addedAt: Long = System.currentTimeMillis()
 )
@@ -227,7 +242,7 @@ data class ChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
-    val videoClipTitle: String? = null,
+    val photoTitle: String? = null,
     val searchSources: List<String> = emptyList(),
     val automationTask: String? = null,
     val timestamp: Long = System.currentTimeMillis()
@@ -251,7 +266,8 @@ data class MiraConfig(
     val customDescription: String = "",
     val isAge18Confirmed: Boolean = false,
     val useOrbOnly: Boolean = false,
-    val importedVideos: List<ImportedVideoAsset> = emptyList(),
+    val importedPhotos: List<ImportedPhotoAsset> = emptyList(),
+    val activePhotoId: String = "",
     val enableLiveSearch: Boolean = true,
     val enableAutoSpeak: Boolean = true,
     val isEarpieceMode: Boolean = false,
@@ -267,100 +283,106 @@ data class MiraConfig(
     val resolvedLiveModel: String = ""
 ) {
     val isOrbOnlyMode: Boolean
-        get() = useOrbOnly || importedVideos.isEmpty()
+        get() = useOrbOnly || importedPhotos.isEmpty()
 
-    val allVideoSegments: List<VideoActionSegment>
-        get() = importedVideos.flatMap { it.segments }
+    val resolvedActivePhoto: ImportedPhotoAsset?
+        get() = importedPhotos.firstOrNull { it.id == activePhotoId } ?: importedPhotos.firstOrNull()
 }
 
-object VideoActionSelector {
-    private val stopWords = listOf(
-        "থামো", "থাম", "বন্ধ কর", "স্বাভাবিক হ", "রুখো", "আগের মতো",
-        "रुको", "रुक जा", "बंद करो", "सामान्य हो जाओ",
-        "stop moving", "stand still", "back to normal"
+object PhotoBodySelector {
+    private val nextLookPhrases = listOf(
+        "অন্য ছবি", "অন্য লুক", "অন্য ড্রেস", "ড্রেস পাল্টা", "পোশাক পাল্টা", "সাজ পাল্টা",
+        "পরের ছবি", "আরেকটা ছবি", "লুক চেঞ্জ", "ড্রেস চেঞ্জ", "ফটো চেঞ্জ", "ছবি চেঞ্জ",
+        "दूसरी फोटो", "दूसरा लुक", "ड्रेस बदलो", "कपड़े बदलो", "अगली फोटो",
+        "change look", "change outfit", "change dress", "next photo", "switch look"
     )
 
-    fun isStopCommand(raw: String): Boolean {
-        val lower = raw.trim().lowercase()
-        if (lower.isBlank()) return false
-        return stopWords.any { lower.contains(it) }
-    }
-
-    fun pickIdleSegment(segments: List<VideoActionSegment>): VideoActionSegment? {
-        if (segments.isEmpty()) return null
-        return segments.firstOrNull { it.role == VideoClipRole.IDLE }
-            ?: segments.firstOrNull { it.role == VideoClipRole.LISTEN }
-            ?: segments.first()
-    }
-
-    fun pickListenSegment(segments: List<VideoActionSegment>): VideoActionSegment? {
-        if (segments.isEmpty()) return null
-        return segments.firstOrNull { it.role == VideoClipRole.LISTEN }
-            ?: segments.firstOrNull { it.role == VideoClipRole.IDLE }
-            ?: segments.first()
-    }
-
-    fun pickTalkSegment(
-        segments: List<VideoActionSegment>,
-        preferredMood: String? = null
-    ): VideoActionSegment? {
-        if (segments.isEmpty()) return null
-        val talkClips = segments.filter { it.role == VideoClipRole.TALK }
-        if (talkClips.isNotEmpty()) {
-            if (!preferredMood.isNullOrBlank()) {
-                talkClips.firstOrNull { it.mood.equals(preferredMood, ignoreCase = true) }?.let { return it }
-            }
-            return talkClips.first()
-        }
-        return pickIdleSegment(segments)
-    }
-
-    /**
-     * Exact keyword-based match against ONLY user-uploaded segments so Mira never triggers
-     * random unrelated movements. Returns null if no strong match exists.
-     */
-    fun findExplicitSegmentMatch(raw: String, segments: List<VideoActionSegment>): VideoActionSegment? {
+    fun isSwitchToNextLookRequest(raw: String): Boolean {
         val text = raw.trim().lowercase()
-        if (text.length < 2 || segments.isEmpty()) return null
+        if (text.length < 3) return false
+        return nextLookPhrases.any { text.contains(it) }
+    }
 
-        var best: VideoActionSegment? = null
+    fun findMatchingPhoto(
+        raw: String,
+        photos: List<ImportedPhotoAsset>,
+        currentPhotoId: String? = null
+    ): ImportedPhotoAsset? {
+        if (photos.isEmpty()) return null
+        val text = raw.trim().lowercase()
+        if (text.length < 2) return null
+
+        var best: ImportedPhotoAsset? = null
         var bestScore = 0
 
-        for (seg in segments) {
-            if (seg.role == VideoClipRole.IDLE || seg.role == VideoClipRole.LISTEN) continue
+        for (photo in photos) {
             var score = 0
-            for (kw in seg.triggerKeywords) {
+            for (kw in photo.triggerKeywords) {
                 val cleanKw = kw.trim().lowercase()
                 if (cleanKw.length >= 2 && text.contains(cleanKw)) {
                     score += if (cleanKw.length >= 4) 3 else 2
                 }
             }
-            val titleLower = seg.title.trim().lowercase()
+            val titleLower = photo.title.trim().lowercase()
             if (titleLower.length >= 3 && text.contains(titleLower)) {
                 score += 4
             }
+            val outfitLower = photo.outfitSummary.trim().lowercase()
+            if (outfitLower.length >= 3 && outfitLower.split(" ", ",", "।").any { w ->
+                    w.length >= 3 && text.contains(w)
+                }
+            ) {
+                score += 2
+            }
             if (score > bestScore) {
                 bestScore = score
-                best = seg
+                best = photo
             }
         }
-        return if (bestScore >= 2) best else null
+
+        if (best != null && bestScore >= 2) return best
+
+        if (photos.size > 1 && isSwitchToNextLookRequest(text)) {
+            val curIdx = photos.indexOfFirst { it.id == currentPhotoId }
+            val nextIdx = if (curIdx >= 0) (curIdx + 1) % photos.size else 0
+            return photos[nextIdx]
+        }
+        return null
     }
 }
 
 object AutomationIntentParser {
+    private val standaloneScreenOrScrollVerbs = listOf(
+        // Scroll / Swipe (Bengali, Hindi, English)
+        "স্ক্রল", "নিচে নাম", "নীচে নাম", "নিচে যা", "নীচে যা", "নিচে টান", "উপরে ওঠ", "উপরে উঠ",
+        "উপরে যা", "উপরে টান", "উপরে তুল", "ডানে সোয়াইপ", "ডানে যা", "বামে সোয়াইপ", "বামে যা", "সোয়াইপ",
+        "स्क्रॉल", "नीचे जाओ", "नीचे करो", "ऊपर जाओ", "ऊपर करो", "स्वाइप",
+        "scroll", "swipe",
+        // Navigation / System buttons
+        "ব্যাক কর", "ব্যাক যা", "পেছনে যা", "পিছনে যা", "আগের পেজ", "আগের স্ক্রিন",
+        "হোমে যা", "হোম স্ক্রিন", "রিসেন্ট", "নোটিফিকেশন", "কুইক সেটিংস", "স্ক্রিনশট",
+        "बैक करो", "पीछे जाओ", "होम स्क्रीन", "नोटिफिकेशन", "स्क्रीनशॉट",
+        "go back", "go home", "home screen", "recent apps", "recents", "notification", "quick settings", "screenshot",
+        // Screen Tap / Input / Media Actions
+        "ট্যাপ কর", "ক্লিক কর", "ক্লিক দাও", "চাপ দাও", "সিলেক্ট কর",
+        "লাইক দাও", "সাবস্ক্রাইব", "পজ কর", "থামাও ভিডিও", "পরের ভিডিও", "নেক্সট ভিডিও",
+        "টাইপ কর", "লিখে দাও", "লিখে দে", "সার্চ বক্স",
+        "टैप करो", "क्लिक करो", "लाइक करो", "सब्सक्राइब", "टाइप करो", "लिख दो",
+        "tap ", "click ", "type ", "write "
+    )
+
     private val openOrRunVerbs = listOf(
-        "খোলো", "খোল", "ওপেন", "চালু কর", "চালাও", "ক্লিয়ার কর", "পরিষ্কার কর",
+        "খোলো", "খুলে দে", "খুলে দাও", "খোল", "ওপেন", "চালু কর", "চালাও", "ক্লিয়ার কর", "পরিষ্কার কর",
         "সাফ কর", "মুছে দাও", "ক্যাশ", "সেটিংস", "সার্চ কর", "খোঁজো", "দেখাও",
         "অন কর", "অফ কর", "বন্ধ কর", "পাঠাও", "মেসেজ কর", "কল কর", "বাড়াও", "কমাও",
-        "জ্বালাও", "নেভাও", "সেট কর",
-        "खोलो", "चलाओ", "चालू करो", "साफ करो", "क्लियर करो", "कैश", "सर्च करो",
+        "জ্বালাও", "নেভাও", "সেট কর", "চেক কর",
+        "खोलो", "खोल दो", "चलाओ", "चालू करो", "साफ करो", "क्लियर करो", "कैश", "सर्च करो",
         "ऑन करो", "बंद करो", "दिखाओ", "बढ़ाओ", "कम करो", "जलाओ", "कॉल करो",
         "open ", "launch ", "clear cache", "turn on ", "turn off ", "play ", "search "
     )
 
     private val appOrDeviceTargets = listOf(
-        "ইউটিউব", "यूट्यूब", "youtube",
+        "ইউটিউব", "यूट्यूब", "youtube", "শর্টস", "shorts", "রিলস", "reels",
         "ফেসবুক", "फेसबुक", "facebook",
         "হোয়াটসঅ্যাপ", "व्हाट्सएप", "whatsapp",
         "মেসেঞ্জার", "messenger",
@@ -372,15 +394,16 @@ object AutomationIntentParser {
         "টেলিগ্রাম", "टेलीग्राम", "telegram",
         "জিমেইল", "जीमेल", "gmail",
         "ক্যামেরা", "कैमरा", "camera",
-        "গ্যালারি", "गैलरी", "gallery", "photos",
+        "গ্যালারি", "गैलरी", "gallery", "photos", "ফটোজ",
         "ওয়াইফাই", "वाईफाई", "wifi", "wi-fi",
         "ব্লুটুথ", "ब्लूटूथ", "bluetooth",
-        "টর্চ", "ফ্ল্যাশ", "লাইট", "टॉर्च", "फ्लैश", "torch", "flashlight",
+        "টর্চ", "ফ্ল্যাশ", "ফ্লাশ", "লাইট", "टॉर्च", "फ्लैश", "torch", "flashlight",
         "ভলিউম", "সাউন্ড", "আওয়াজ", "वॉल्यूम", "volume", "sound",
         "অ্যালার্ম", "ঘড়ি", "अलार्म", "alarm", "clock",
         "ক্যালকুলেটর", "calculator", "ম্যাপস", "maps",
         "স্পটিফাই", "spotify", "বিকাশ", "bkash", "নগদ", "nagad",
-        "ডায়াল", "ফোন", "অ্যাপ", "ऐप", "app", "फोन"
+        "ব্যাটারি", "battery", "ব্রাইটনেস", "brightness", "ডিসপ্লে", "display",
+        "ডায়াল", "ফোন", "অ্যাপ", "ऐप", "app", "फोन", "ভিডিও", "গান"
     )
 
     private val conversationalExclude = listOf(
@@ -391,8 +414,12 @@ object AutomationIntentParser {
     fun detectAutomationGoal(raw: String): String? {
         val text = raw.trim()
         val lower = text.lowercase()
-        if (lower.length < 4) return null
+        if (lower.length < 3) return null
         if (conversationalExclude.any { lower == it }) return null
+
+        if (standaloneScreenOrScrollVerbs.any { lower.contains(it) }) {
+            return text
+        }
 
         val hasAction = openOrRunVerbs.any { lower.contains(it) }
         val hasTarget = appOrDeviceTargets.any { lower.contains(it) }

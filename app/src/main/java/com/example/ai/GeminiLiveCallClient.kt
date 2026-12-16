@@ -16,10 +16,10 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
 import com.example.data.AutomationIntentParser
+import com.example.data.ImportedPhotoAsset
 import com.example.data.MiraLanguage
 import com.example.data.MiraVoiceFilter
-import com.example.data.VideoActionSegment
-import com.example.data.VideoActionSelector
+import com.example.data.PhotoBodySelector
 import com.example.voice.VoiceFilterProcessor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,8 +57,7 @@ enum class LiveCallStatus {
 interface LiveCallCallbacks {
     fun onUserTranscript(text: String)
     fun onMiraTranscript(text: String)
-    fun onPlayVideoClip(clipId: String)
-    fun onStopActionToIdle()
+    fun onSwitchPhotoLook(photoId: String)
     fun onPhoneTaskCommand(goal: String)
     fun onSaveMemoryCommand(fact: String)
     fun onFallbackRequired(reason: String)
@@ -112,7 +111,10 @@ class GeminiLiveCallClient(
     private val voiceFilterProcessor = VoiceFilterProcessor(24000, activeVoiceFilter)
 
     @Volatile
-    private var availableSegments: List<VideoActionSegment> = emptyList()
+    private var availablePhotos: List<ImportedPhotoAsset> = emptyList()
+
+    @Volatile
+    private var currentPhotoId: String? = null
 
     private val userTranscriptBuffer = StringBuilder()
     private val miraTranscriptBuffer = StringBuilder()
@@ -142,12 +144,17 @@ class GeminiLiveCallClient(
     private var activeVoiceName: String = "Leda"
     private var activeLanguage: MiraLanguage = MiraLanguage.BENGALI
     private var activeEnableSearch: Boolean = true
-    private var setupFallbackLevel = 0 // 0=full, 1=tools without search, 2=minimal
+    // 0 = transcription + tools + googleSearch
+    // 1 = transcription + tools (no search)
+    // 2 = tools only (guarantees run_phone_task & switch_photo_look even if transcription isn't supported)
+    // 3 = minimal audio-only
+    private var setupFallbackLevel = 0
     private var useLegacyMediaChunks = false
     private var reconnectCount = 0
 
-    fun updateAvailableSegments(segments: List<VideoActionSegment>) {
-        availableSegments = segments
+    fun updateAvailablePhotos(photos: List<ImportedPhotoAsset>, activePhotoId: String?) {
+        availablePhotos = photos
+        currentPhotoId = activePhotoId
     }
 
     fun startLiveSession(
@@ -160,7 +167,8 @@ class GeminiLiveCallClient(
         earpieceMode: Boolean,
         voiceVolume: Float,
         voiceFilter: MiraVoiceFilter,
-        videoSegments: List<VideoActionSegment>
+        photos: List<ImportedPhotoAsset>,
+        activePhotoId: String?
     ) {
         stopSession()
         isEndedByUser = false
@@ -174,7 +182,8 @@ class GeminiLiveCallClient(
         activeVoiceFilter = voiceFilter
         voiceFilterProcessor.setFilter(voiceFilter)
         voiceFilterProcessor.resetState()
-        availableSegments = videoSegments
+        availablePhotos = photos
+        currentPhotoId = activePhotoId
         setupFallbackLevel = 0
         useLegacyMediaChunks = false
         reconnectCount = 0
@@ -184,9 +193,7 @@ class GeminiLiveCallClient(
             "gemini-2.5-flash-native-audio-preview-09-2025",
             "gemini-live-2.5-flash-native-audio",
             "gemini-2.0-flash-live-001",
-            "gemini-2.0-flash-exp",
-            "gemini-4-live",
-            "gemini-3.8-live"
+            "gemini-2.0-flash-exp"
         )).distinct()
         candidateIndex = 0
 
@@ -263,7 +270,7 @@ class GeminiLiveCallClient(
                 !useLegacyMediaChunks && setupCompleted -> {
                     useLegacyMediaChunks = true
                 }
-                setupFallbackLevel < 2 -> {
+                setupFallbackLevel < 3 -> {
                     setupFallbackLevel++
                     useLegacyMediaChunks = false
                 }
@@ -306,12 +313,13 @@ class GeminiLiveCallClient(
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", activeSystemPrompt)))
             })
-            if (setupFallbackLevel < 2) {
-                put(
-                    "inputAudioTranscription",
-                    JSONObject().put("languageCodes", JSONArray().put(activeLanguage.bcp47))
-                )
+            if (setupFallbackLevel <= 1) {
+                // In Gemini Live BidiGenerateContent v1beta, AudioTranscriptionConfig must be an empty object {}
+                // Passing unrecognized fields like languageCodes causes server setup rejection.
+                put("inputAudioTranscription", JSONObject())
                 put("outputAudioTranscription", JSONObject())
+            }
+            if (setupFallbackLevel <= 2) {
                 put("tools", buildToolsJson(includeGoogleSearch = setupFallbackLevel == 0))
             }
         }
@@ -322,30 +330,28 @@ class GeminiLiveCallClient(
     private fun buildToolsJson(includeGoogleSearch: Boolean): JSONArray {
         val declarations = JSONArray().apply {
             put(JSONObject().apply {
-                put("name", "play_video_clip")
-                put("description", "Play a specific MP4 action segment by exact clip_id listed in [DYNAMIC VIDEO ACTION REGISTRY]. Never guess IDs.")
+                put("name", "switch_photo_look")
+                put(
+                    "description",
+                    "Switch Mira's active body/outfit look to another uploaded photo by exact photo_id listed in [DYNAMIC PHOTO BODY & OUTFIT REGISTRY]. Never guess IDs."
+                )
                 put("parameters", JSONObject().apply {
                     put("type", "OBJECT")
                     put("properties", JSONObject().apply {
-                        put("clip_id", JSONObject().apply {
+                        put("photo_id", JSONObject().apply {
                             put("type", "STRING")
-                            put("description", "Exact clip_id from the DYNAMIC VIDEO ACTION REGISTRY")
+                            put("description", "Exact photo_id from [DYNAMIC PHOTO BODY & OUTFIT REGISTRY]")
                         })
                     })
-                    put("required", JSONArray().put("clip_id"))
-                })
-            })
-            put(JSONObject().apply {
-                put("name", "stop_action_to_idle")
-                put("description", "Stop the current special action clip and return cleanly to idle/listening posture.")
-                put("parameters", JSONObject().apply {
-                    put("type", "OBJECT")
-                    put("properties", JSONObject())
+                    put("required", JSONArray().put("photo_id"))
                 })
             })
             put(JSONObject().apply {
                 put("name", "run_phone_task")
-                put("description", "Perform an Android phone automation task requested by the user.")
+                put(
+                    "description",
+                    "Perform an Android phone automation task requested by the user (opening apps, scrolling up/down, swiping, tapping, going back/home, searching, clearing cache, toggling flashlight/wifi)."
+                )
                 put("parameters", JSONObject().apply {
                     put("type", "OBJECT")
                     put("properties", JSONObject().apply {
@@ -415,12 +421,9 @@ class GeminiLiveCallClient(
             if (inText.isNotBlank()) {
                 userTranscriptBuffer.append(inText)
                 val currentUserText = userTranscriptBuffer.toString()
-                if (VideoActionSelector.isStopCommand(currentUserText)) {
-                    callbacks.onStopActionToIdle()
-                } else {
-                    VideoActionSelector.findExplicitSegmentMatch(currentUserText, availableSegments)?.let { seg ->
-                        callbacks.onPlayVideoClip(seg.id)
-                    }
+                PhotoBodySelector.findMatchingPhoto(currentUserText, availablePhotos, currentPhotoId)?.let { photo ->
+                    currentPhotoId = photo.id
+                    callbacks.onSwitchPhotoLook(photo.id)
                 }
             }
 
@@ -429,11 +432,9 @@ class GeminiLiveCallClient(
             if (outText.isNotBlank()) {
                 miraTranscriptBuffer.append(outText)
                 val fullOut = miraTranscriptBuffer.toString()
-                extractTagClip(fullOut)?.let { clipId ->
-                    callbacks.onPlayVideoClip(clipId)
-                }
-                if (Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE).containsMatchIn(fullOut)) {
-                    callbacks.onStopActionToIdle()
+                extractTagPhoto(fullOut)?.let { photoId ->
+                    currentPhotoId = photoId
+                    callbacks.onSwitchPhotoLook(photoId)
                 }
                 _liveCaption.value = stripTags(fullOut)
             }
@@ -511,12 +512,9 @@ class GeminiLiveCallClient(
 
     fun sendTextDuringCall(text: String) {
         val clean = text.trim()
-        if (VideoActionSelector.isStopCommand(clean)) {
-            callbacks.onStopActionToIdle()
-        } else {
-            VideoActionSelector.findExplicitSegmentMatch(clean, availableSegments)?.let { seg ->
-                callbacks.onPlayVideoClip(seg.id)
-            }
+        PhotoBodySelector.findMatchingPhoto(clean, availablePhotos, currentPhotoId)?.let { photo ->
+            currentPhotoId = photo.id
+            callbacks.onSwitchPhotoLook(photo.id)
         }
         AutomationIntentParser.detectAutomationGoal(clean)?.let { goal ->
             callbacks.onPhoneTaskCommand(goal)
@@ -541,8 +539,8 @@ class GeminiLiveCallClient(
         ws.send(msg.toString())
     }
 
-    private fun extractTagClip(text: String): String? {
-        return Regex("\\[CLIP:([^\\]]+)]", RegexOption.IGNORE_CASE)
+    private fun extractTagPhoto(text: String): String? {
+        return Regex("\\[PHOTO:([^\\]]+)]", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
@@ -554,7 +552,6 @@ class GeminiLiveCallClient(
     private fun stripTags(text: String): String {
         return text
             .replace(Regex("\\[[A-Z_]+:[^\\]]+]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE), "")
             .trim()
     }
 
@@ -569,19 +566,15 @@ class GeminiLiveCallClient(
             val args = call.optJSONObject("args") ?: JSONObject()
 
             val resultMsg = when (name) {
-                "play_video_clip" -> {
-                    val clipId = args.optString("clip_id", "").trim()
-                    if (clipId.isNotBlank() && availableSegments.any { it.id == clipId }) {
-                        callbacks.onPlayVideoClip(clipId)
-                        "Playing video clip $clipId"
+                "switch_photo_look" -> {
+                    val photoId = args.optString("photo_id", "").trim()
+                    if (photoId.isNotBlank() && availablePhotos.any { it.id == photoId }) {
+                        currentPhotoId = photoId
+                        callbacks.onSwitchPhotoLook(photoId)
+                        "Switched to look $photoId"
                     } else {
-                        "Clip ID not found in registry; ignoring to avoid guessing."
+                        "Photo ID not found in registry; ignoring to avoid guessing."
                     }
-                }
-
-                "stop_action_to_idle" -> {
-                    callbacks.onStopActionToIdle()
-                    "Returned to idle posture"
                 }
 
                 "run_phone_task" -> {
@@ -617,12 +610,9 @@ class GeminiLiveCallClient(
         val text = userTranscriptBuffer.toString().trim()
         if (text.isNotBlank()) {
             userTranscriptBuffer.clear()
-            if (VideoActionSelector.isStopCommand(text)) {
-                callbacks.onStopActionToIdle()
-            } else {
-                VideoActionSelector.findExplicitSegmentMatch(text, availableSegments)?.let { seg ->
-                    callbacks.onPlayVideoClip(seg.id)
-                }
+            PhotoBodySelector.findMatchingPhoto(text, availablePhotos, currentPhotoId)?.let { photo ->
+                currentPhotoId = photo.id
+                callbacks.onSwitchPhotoLook(photo.id)
             }
             AutomationIntentParser.detectAutomationGoal(text)?.let { goal ->
                 callbacks.onPhoneTaskCommand(goal)
@@ -635,11 +625,9 @@ class GeminiLiveCallClient(
         val raw = miraTranscriptBuffer.toString().trim()
         if (raw.isNotBlank()) {
             miraTranscriptBuffer.clear()
-            extractTagClip(raw)?.let { clipId ->
-                callbacks.onPlayVideoClip(clipId)
-            }
-            if (Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE).containsMatchIn(raw)) {
-                callbacks.onStopActionToIdle()
+            extractTagPhoto(raw)?.let { photoId ->
+                currentPhotoId = photoId
+                callbacks.onSwitchPhotoLook(photoId)
             }
             extractTagAutomate(raw)?.let { goal ->
                 callbacks.onPhoneTaskCommand(goal)

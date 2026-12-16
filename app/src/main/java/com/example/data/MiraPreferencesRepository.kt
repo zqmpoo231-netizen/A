@@ -1,7 +1,10 @@
 package com.example.data
 
 import android.content.Context
-import android.media.MediaMetadataRetriever
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.datastore.core.DataStore
@@ -43,7 +46,8 @@ class MiraPreferencesRepository(private val context: Context) {
         val CUSTOM_DESCRIPTION = stringPreferencesKey("custom_description")
         val AGE_18_CONFIRMED = booleanPreferencesKey("age_18_confirmed")
         val USE_ORB_ONLY = booleanPreferencesKey("use_orb_only")
-        val IMPORTED_VIDEOS_JSON = stringPreferencesKey("imported_videos_json")
+        val IMPORTED_PHOTOS_JSON = stringPreferencesKey("imported_photos_json")
+        val ACTIVE_PHOTO_ID = stringPreferencesKey("active_photo_id")
         val ENABLE_LIVE_SEARCH = booleanPreferencesKey("enable_live_search")
         val ENABLE_AUTO_SPEAK = booleanPreferencesKey("enable_auto_speak")
         val IS_EARPIECE_MODE = booleanPreferencesKey("is_earpiece_mode")
@@ -59,21 +63,22 @@ class MiraPreferencesRepository(private val context: Context) {
         val RESOLVED_LIVE_MODEL = stringPreferencesKey("resolved_live_model")
     }
 
-    val videosDirectory: File
-        get() = File(context.filesDir, "videos").apply { if (!exists()) mkdirs() }
+    val photosDirectory: File
+        get() = File(context.filesDir, "photos").apply { if (!exists()) mkdirs() }
 
     init {
-        // Remove any legacy 3D folders if upgrading
+        // Clean up legacy video/3D folders on upgrade so user storage stays light
         runCatching {
             File(context.filesDir, "glb").deleteRecursively()
             File(context.filesDir, "realistic").deleteRecursively()
             File(context.filesDir, "vrm").deleteRecursively()
+            File(context.filesDir, "videos").deleteRecursively()
         }
     }
 
     val configFlow: Flow<MiraConfig> = context.miraDataStore.data.map { prefs ->
-        val importedVideos = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON])
-            .filter { asset -> File(videosDirectory, asset.fileName).exists() }
+        val importedPhotos = parsePhotosJson(prefs[Keys.IMPORTED_PHOTOS_JSON])
+            .filter { asset -> File(photosDirectory, asset.fileName).exists() }
 
         MiraConfig(
             apiKey = prefs[Keys.API_KEY] ?: "",
@@ -95,7 +100,8 @@ class MiraPreferencesRepository(private val context: Context) {
             customDescription = prefs[Keys.CUSTOM_DESCRIPTION] ?: "",
             isAge18Confirmed = prefs[Keys.AGE_18_CONFIRMED] ?: false,
             useOrbOnly = prefs[Keys.USE_ORB_ONLY] ?: false,
-            importedVideos = importedVideos,
+            importedPhotos = importedPhotos,
+            activePhotoId = prefs[Keys.ACTIVE_PHOTO_ID] ?: "",
             enableLiveSearch = prefs[Keys.ENABLE_LIVE_SEARCH] ?: true,
             enableAutoSpeak = prefs[Keys.ENABLE_AUTO_SPEAK] ?: true,
             isEarpieceMode = prefs[Keys.IS_EARPIECE_MODE] ?: false,
@@ -222,125 +228,173 @@ class MiraPreferencesRepository(private val context: Context) {
         context.miraDataStore.edit { it[Keys.USE_ORB_ONLY] = orbOnly }
     }
 
+    suspend fun setActivePhotoId(photoId: String) {
+        context.miraDataStore.edit {
+            it[Keys.ACTIVE_PHOTO_ID] = photoId
+            if (photoId.isNotBlank()) {
+                it[Keys.USE_ORB_ONLY] = false
+            }
+        }
+    }
+
     /**
-     * Copies an MP4/video Uri safely into app-private storage, validates playable video duration,
-     * and returns the created ImportedVideoAsset with a safe initial segment until AI analysis completes.
+     * Imports a photo from Android's zero-permission Photo Picker, applies exact EXIF orientation
+     * normalization so pixels are 100% upright, scales cleanly to max 1600px, and stores a
+     * permanent private JPEG inside filesDir/photos/ so the app continues working even if deleted from gallery.
      */
-    suspend fun copyVideoFromUri(uri: Uri): Result<ImportedVideoAsset> = withContext(Dispatchers.IO) {
+    suspend fun importPhotoFromUri(uri: Uri): Result<ImportedPhotoAsset> = withContext(Dispatchers.IO) {
         runCatching {
-            val originalName = queryDisplayName(uri) ?: "mira_clip_${System.currentTimeMillis()}.mp4"
-            val cleanTitle = originalName.substringBeforeLast('.').ifBlank { "Mira Clip" }
-            val videoId = "vid_${UUID.randomUUID().toString().take(8)}"
-            val ext = originalName.substringAfterLast('.', "mp4").lowercase().let {
-                if (it in setOf("mp4", "mov", "webm", "mkv", "m4v")) it else "mp4"
+            val originalName = queryDisplayName(uri) ?: "mira_look_${System.currentTimeMillis()}.jpg"
+            val cleanTitle = originalName.substringBeforeLast('.').ifBlank { "Mira Look" }
+            val photoId = "pic_${UUID.randomUUID().toString().take(8)}"
+            val safeFileName = "$photoId.jpg"
+            val destFile = File(photosDirectory, safeFileName)
+
+            val orientation = context.contentResolver.openInputStream(uri)?.use { exifStream ->
+                runCatching {
+                    ExifInterface(exifStream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
             }
-            val safeFileName = "$videoId.$ext"
-            val destFile = File(videosDirectory, safeFileName)
-
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output, bufferSize = 32 * 1024)
-                }
-            } ?: error("ভিডিও ফাইলটি ওপেন করা যায়নি।")
-
-            if (destFile.length() < 4096) {
-                destFile.delete()
-                error("ফাইলটি খালি বা অসম্পূর্ণ।")
-            }
-
-            val retriever = MediaMetadataRetriever()
-            val durationMs = try {
-                retriever.setDataSource(destFile.absolutePath)
-                val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
-                if (hasVideo == null) {
-                    error("এটি সঠিক MP4 ভিডিও ফাইল নয়।")
-                }
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            } catch (e: Throwable) {
-                destFile.delete()
-                throw e
-            } finally {
-                runCatching { retriever.release() }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                error("ছবিটি পড়া যায়নি বা সঠিক ইমেজ ফাইল নয়।")
             }
 
-            if (durationMs < 300L) {
-                destFile.delete()
-                error("ভিডিওটির সময় খুব ছোট বা পাঠযোগ্য নয়।")
+            val maxAllowed = 1600
+            var sampleSize = 1
+            while ((bounds.outWidth / sampleSize) > maxAllowed || (bounds.outHeight / sampleSize) > maxAllowed) {
+                sampleSize *= 2
             }
 
-            val fallbackSeg = VideoActionSegment(
-                id = "${videoId}_s1",
-                videoId = videoId,
-                role = VideoClipRole.IDLE,
-                title = cleanTitle,
-                description = "Uploaded companion clip ($cleanTitle)",
-                mood = "neutral",
-                startMs = 0L,
-                endMs = durationMs,
-                isLoop = true,
-                triggerKeywords = cleanTitle.split(Regex("[\\s_\\-]+")).filter { it.length >= 2 }
-            )
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: error("ছবিটি ডিকোড করা যায়নি।")
 
-            val asset = ImportedVideoAsset(
-                id = videoId,
+            val upright = applyExifOrientationAndScale(decoded, orientation, maxAllowed)
+            if (upright !== decoded) {
+                decoded.recycle()
+            }
+
+            FileOutputStream(destFile).use { out ->
+                upright.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            val finalW = upright.width
+            val finalH = upright.height
+            upright.recycle()
+
+            val asset = ImportedPhotoAsset(
+                id = photoId,
                 displayName = cleanTitle,
                 fileName = safeFileName,
-                durationMs = durationMs,
-                segments = listOf(fallbackSeg),
+                width = finalW,
+                height = finalH,
+                title = cleanTitle,
+                outfitSummary = "Uploaded companion look ($cleanTitle)",
+                mood = "neutral",
+                triggerKeywords = cleanTitle.split(Regex("[\\s_\\-]+")).filter { it.length >= 2 },
+                rig = PhotoRigData(),
                 analyzedByAi = false
             )
 
             context.miraDataStore.edit { prefs ->
-                val current = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON]).toMutableList()
+                val current = parsePhotosJson(prefs[Keys.IMPORTED_PHOTOS_JSON]).toMutableList()
                 current.add(asset)
-                prefs[Keys.IMPORTED_VIDEOS_JSON] = encodeVideosJson(current)
+                prefs[Keys.IMPORTED_PHOTOS_JSON] = encodePhotosJson(current)
+                prefs[Keys.ACTIVE_PHOTO_ID] = photoId
                 prefs[Keys.USE_ORB_ONLY] = false
             }
             asset
         }
     }
 
-    suspend fun updateVideoAnalysis(
-        videoId: String,
-        segments: List<VideoActionSegment>,
-        analyzedByAi: Boolean
-    ) = withContext(Dispatchers.IO) {
-        if (segments.isEmpty()) return@withContext
+    suspend fun updateAnalyzedPhoto(updatedAsset: ImportedPhotoAsset) = withContext(Dispatchers.IO) {
         context.miraDataStore.edit { prefs ->
-            val current = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON]).toMutableList()
-            val idx = current.indexOfFirst { it.id == videoId }
+            val current = parsePhotosJson(prefs[Keys.IMPORTED_PHOTOS_JSON]).toMutableList()
+            val idx = current.indexOfFirst { it.id == updatedAsset.id }
             if (idx >= 0) {
-                val old = current[idx]
-                current[idx] = old.copy(
-                    segments = segments,
-                    analyzedByAi = analyzedByAi
-                )
-                prefs[Keys.IMPORTED_VIDEOS_JSON] = encodeVideosJson(current)
+                current[idx] = updatedAsset
+                prefs[Keys.IMPORTED_PHOTOS_JSON] = encodePhotosJson(current)
             }
         }
     }
 
-    suspend fun deleteImportedVideo(videoId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteImportedPhoto(photoId: String) = withContext(Dispatchers.IO) {
         context.miraDataStore.edit { prefs ->
-            val current = parseVideosJson(prefs[Keys.IMPORTED_VIDEOS_JSON]).toMutableList()
-            val target = current.firstOrNull { it.id == videoId }
+            val current = parsePhotosJson(prefs[Keys.IMPORTED_PHOTOS_JSON]).toMutableList()
+            val target = current.firstOrNull { it.id == photoId }
             if (target != null) {
-                File(videosDirectory, target.fileName).delete()
-                current.removeAll { it.id == videoId }
-                prefs[Keys.IMPORTED_VIDEOS_JSON] = encodeVideosJson(current)
+                File(photosDirectory, target.fileName).delete()
+                current.removeAll { it.id == photoId }
+                prefs[Keys.IMPORTED_PHOTOS_JSON] = encodePhotosJson(current)
+                if (prefs[Keys.ACTIVE_PHOTO_ID] == photoId) {
+                    prefs[Keys.ACTIVE_PHOTO_ID] = current.firstOrNull()?.id.orEmpty()
+                }
             }
         }
     }
 
-    fun getVideoFile(videoId: String, videos: List<ImportedVideoAsset>): File? {
-        val asset = videos.firstOrNull { it.id == videoId } ?: return null
-        val file = File(videosDirectory, asset.fileName)
+    fun getPhotoFile(photoId: String, photos: List<ImportedPhotoAsset>): File? {
+        val asset = photos.firstOrNull { it.id == photoId } ?: return null
+        val file = File(photosDirectory, asset.fileName)
         return if (file.exists()) file else null
     }
 
-    fun getVideoFileById(videoId: String): File? {
-        val matching = videosDirectory.listFiles()?.firstOrNull { it.nameWithoutExtension == videoId }
-        return if (matching != null && matching.exists()) matching else null
+    fun getPhotoFileById(photoId: String): File? {
+        val file = File(photosDirectory, "$photoId.jpg")
+        return if (file.exists()) file else null
+    }
+
+    private fun applyExifOrientationAndScale(
+        bitmap: Bitmap,
+        orientation: Int,
+        maxDim: Int
+    ): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> Unit
+        }
+        val transformed = if (!matrix.isIdentity) {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } else {
+            bitmap
+        }
+        val largest = maxOf(transformed.width, transformed.height)
+        if (largest <= maxDim) return transformed
+        val scale = maxDim.toFloat() / largest.toFloat()
+        val w = (transformed.width * scale).toInt().coerceAtLeast(1)
+        val h = (transformed.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(transformed, w, h, true)
+        if (transformed !== bitmap && scaled !== transformed) {
+            transformed.recycle()
+        }
+        return scaled
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -350,47 +404,64 @@ class MiraPreferencesRepository(private val context: Context) {
         }
     }
 
-    private fun parseVideosJson(jsonStr: String?): List<ImportedVideoAsset> {
+    private fun parsePhotosJson(jsonStr: String?): List<ImportedPhotoAsset> {
         if (jsonStr.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(jsonStr)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
-                    val videoId = obj.getString("id")
-                    val segArr = obj.optJSONArray("segments") ?: JSONArray()
-                    val segs = buildList {
-                        for (j in 0 until segArr.length()) {
-                            val s = segArr.getJSONObject(j)
-                            val kwArr = s.optJSONArray("triggerKeywords") ?: JSONArray()
-                            val kws = buildList {
-                                for (k in 0 until kwArr.length()) {
-                                    add(kwArr.getString(k))
-                                }
-                            }
-                            add(
-                                VideoActionSegment(
-                                    id = s.getString("id"),
-                                    videoId = videoId,
-                                    role = VideoClipRole.fromWire(s.optString("role", "action")),
-                                    title = s.optString("title", "Action"),
-                                    description = s.optString("description", ""),
-                                    mood = s.optString("mood", "neutral"),
-                                    startMs = s.optLong("startMs", 0L),
-                                    endMs = s.optLong("endMs", obj.optLong("durationMs", 0L)),
-                                    isLoop = s.optBoolean("isLoop", true),
-                                    triggerKeywords = kws
-                                )
-                            )
+                    val kwArr = obj.optJSONArray("triggerKeywords") ?: JSONArray()
+                    val kws = buildList {
+                        for (k in 0 until kwArr.length()) {
+                            add(kwArr.getString(k))
                         }
                     }
+                    val rObj = obj.optJSONObject("rig") ?: JSONObject()
+                    val rig = PhotoRigData(
+                        hasFace = rObj.optBoolean("hasFace", false),
+                        faceCenterX = rObj.optDouble("faceCenterX", 0.5).toFloat(),
+                        faceCenterY = rObj.optDouble("faceCenterY", 0.30).toFloat(),
+                        faceWidth = rObj.optDouble("faceWidth", 0.24).toFloat(),
+                        faceHeight = rObj.optDouble("faceHeight", 0.28).toFloat(),
+                        leftEyeX = rObj.optDouble("leftEyeX", 0.0).toFloat(),
+                        leftEyeY = rObj.optDouble("leftEyeY", 0.0).toFloat(),
+                        leftEyeRx = rObj.optDouble("leftEyeRx", 0.0).toFloat(),
+                        leftEyeRy = rObj.optDouble("leftEyeRy", 0.0).toFloat(),
+                        rightEyeX = rObj.optDouble("rightEyeX", 0.0).toFloat(),
+                        rightEyeY = rObj.optDouble("rightEyeY", 0.0).toFloat(),
+                        rightEyeRx = rObj.optDouble("rightEyeRx", 0.0).toFloat(),
+                        rightEyeRy = rObj.optDouble("rightEyeRy", 0.0).toFloat(),
+                        noseBottomY = rObj.optDouble("noseBottomY", 0.0).toFloat(),
+                        mouthCenterX = rObj.optDouble("mouthCenterX", 0.0).toFloat(),
+                        mouthCenterY = rObj.optDouble("mouthCenterY", 0.0).toFloat(),
+                        upperLipY = rObj.optDouble("upperLipY", 0.0).toFloat(),
+                        lowerLipY = rObj.optDouble("lowerLipY", 0.0).toFloat(),
+                        mouthHalfWidth = rObj.optDouble("mouthHalfWidth", 0.0).toFloat(),
+                        chinY = rObj.optDouble("chinY", 0.0).toFloat(),
+                        shoulderY = rObj.optDouble("shoulderY", 0.54).toFloat(),
+                        torsoBottomY = rObj.optDouble("torsoBottomY", 0.88).toFloat(),
+                        hasLeftHand = rObj.optBoolean("hasLeftHand", false),
+                        leftHandX = rObj.optDouble("leftHandX", 0.28).toFloat(),
+                        leftHandY = rObj.optDouble("leftHandY", 0.72).toFloat(),
+                        hasRightHand = rObj.optBoolean("hasRightHand", false),
+                        rightHandX = rObj.optDouble("rightHandX", 0.72).toFloat(),
+                        rightHandY = rObj.optDouble("rightHandY", 0.72).toFloat(),
+                        headRollDeg = rObj.optDouble("headRollDeg", 0.0).toFloat(),
+                        isMlKitVerified = rObj.optBoolean("isMlKitVerified", false)
+                    )
                     add(
-                        ImportedVideoAsset(
-                            id = videoId,
+                        ImportedPhotoAsset(
+                            id = obj.getString("id"),
                             displayName = obj.getString("displayName"),
                             fileName = obj.getString("fileName"),
-                            durationMs = obj.optLong("durationMs", 0L),
-                            segments = segs,
+                            width = obj.optInt("width", 1080),
+                            height = obj.optInt("height", 1920),
+                            title = obj.optString("title", obj.getString("displayName")),
+                            outfitSummary = obj.optString("outfitSummary", ""),
+                            mood = obj.optString("mood", "neutral"),
+                            triggerKeywords = kws,
+                            rig = rig,
                             analyzedByAi = obj.optBoolean("analyzedByAi", false),
                             addedAt = obj.optLong("addedAt", System.currentTimeMillis())
                         )
@@ -400,34 +471,56 @@ class MiraPreferencesRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun encodeVideosJson(list: List<ImportedVideoAsset>): String {
+    private fun encodePhotosJson(list: List<ImportedPhotoAsset>): String {
         val arr = JSONArray()
-        list.forEach { video ->
-            val segArr = JSONArray()
-            video.segments.forEach { seg ->
-                segArr.put(
-                    JSONObject().apply {
-                        put("id", seg.id)
-                        put("role", seg.role.wireName)
-                        put("title", seg.title)
-                        put("description", seg.description)
-                        put("mood", seg.mood)
-                        put("startMs", seg.startMs)
-                        put("endMs", seg.endMs)
-                        put("isLoop", seg.isLoop)
-                        put("triggerKeywords", JSONArray(seg.triggerKeywords))
-                    }
-                )
+        list.forEach { photo ->
+            val r = photo.rig
+            val rigObj = JSONObject().apply {
+                put("hasFace", r.hasFace)
+                put("faceCenterX", r.faceCenterX.toDouble())
+                put("faceCenterY", r.faceCenterY.toDouble())
+                put("faceWidth", r.faceWidth.toDouble())
+                put("faceHeight", r.faceHeight.toDouble())
+                put("leftEyeX", r.leftEyeX.toDouble())
+                put("leftEyeY", r.leftEyeY.toDouble())
+                put("leftEyeRx", r.leftEyeRx.toDouble())
+                put("leftEyeRy", r.leftEyeRy.toDouble())
+                put("rightEyeX", r.rightEyeX.toDouble())
+                put("rightEyeY", r.rightEyeY.toDouble())
+                put("rightEyeRx", r.rightEyeRx.toDouble())
+                put("rightEyeRy", r.rightEyeRy.toDouble())
+                put("noseBottomY", r.noseBottomY.toDouble())
+                put("mouthCenterX", r.mouthCenterX.toDouble())
+                put("mouthCenterY", r.mouthCenterY.toDouble())
+                put("upperLipY", r.upperLipY.toDouble())
+                put("lowerLipY", r.lowerLipY.toDouble())
+                put("mouthHalfWidth", r.mouthHalfWidth.toDouble())
+                put("chinY", r.chinY.toDouble())
+                put("shoulderY", r.shoulderY.toDouble())
+                put("torsoBottomY", r.torsoBottomY.toDouble())
+                put("hasLeftHand", r.hasLeftHand)
+                put("leftHandX", r.leftHandX.toDouble())
+                put("leftHandY", r.leftHandY.toDouble())
+                put("hasRightHand", r.hasRightHand)
+                put("rightHandX", r.rightHandX.toDouble())
+                put("rightHandY", r.rightHandY.toDouble())
+                put("headRollDeg", r.headRollDeg.toDouble())
+                put("isMlKitVerified", r.isMlKitVerified)
             }
             arr.put(
                 JSONObject().apply {
-                    put("id", video.id)
-                    put("displayName", video.displayName)
-                    put("fileName", video.fileName)
-                    put("durationMs", video.durationMs)
-                    put("analyzedByAi", video.analyzedByAi)
-                    put("addedAt", video.addedAt)
-                    put("segments", segArr)
+                    put("id", photo.id)
+                    put("displayName", photo.displayName)
+                    put("fileName", photo.fileName)
+                    put("width", photo.width)
+                    put("height", photo.height)
+                    put("title", photo.title)
+                    put("outfitSummary", photo.outfitSummary)
+                    put("mood", photo.mood)
+                    put("triggerKeywords", JSONArray(photo.triggerKeywords))
+                    put("rig", rigObj)
+                    put("analyzedByAi", photo.analyzedByAi)
+                    put("addedAt", photo.addedAt)
                 }
             )
         }

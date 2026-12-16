@@ -1,14 +1,15 @@
 package com.example.ai
 
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
+import android.graphics.BitmapFactory
 import android.util.Base64
 import com.example.data.ChatMessage
+import com.example.data.ImportedPhotoAsset
 import com.example.data.MemoryFact
 import com.example.data.MiraConfig
+import com.example.data.PhotoRigData
 import com.example.data.SystemPrompts
-import com.example.data.VideoActionSegment
-import com.example.data.VideoClipRole
+import com.example.photo.PhotoRigAnalyzer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,8 +30,7 @@ import java.util.concurrent.TimeUnit
 
 data class GeminiChatResult(
     val cleanReply: String,
-    val videoClipId: String?,
-    val stopAction: Boolean,
+    val photoLookId: String?,
     val rememberFacts: List<String>,
     val automationGoal: String?,
     val searchSources: List<String>,
@@ -141,24 +141,35 @@ class GeminiClient {
     }
 
     /**
-     * Automatically samples evenly spaced keyframes from an uploaded MP4 video using MediaMetadataRetriever
-     * and asks Gemini Vision to identify every distinct posture/action/talking/idle segment and exact ms timestamps.
+     * Automatically inspects any uploaded photo (small, full-body, portrait, or wide) with:
+     * 1) On-device ML Kit Face Contours for exact pixel-space eye/lip/nose/chin anchors.
+     * 2) Gemini Vision to understand her outfit/look, mood, trigger keywords, body/hand anchors,
+     *    and stylized face fallback only if ML Kit didn't detect contours.
      */
-    suspend fun analyzeVideoActions(
+    suspend fun analyzeBodyPhoto(
         apiKey: String,
         preferredModel: String,
-        videoId: String,
-        videoFile: File,
-        displayName: String,
-        durationMs: Long
-    ): Result<List<VideoActionSegment>> = withContext(Dispatchers.IO) {
+        existingAsset: ImportedPhotoAsset,
+        photoFile: File
+    ): Result<ImportedPhotoAsset> = withContext(Dispatchers.IO) {
         runCatching {
-            val key = apiKey.trim()
-            if (key.isBlank()) error("AI বিশ্লেষণের জন্য API Key প্রয়োজন।")
-            if (!videoFile.exists()) error("ভিডিও ফাইল পাওয়া যায়নি।")
+            if (!photoFile.exists()) error("ছবিটি পাওয়া যায়নি।")
 
-            val sampledFrames = extractSampledKeyframes(videoFile, durationMs)
-            if (sampledFrames.isEmpty()) error("ভিডিও থেকে ফ্রেম পড়া যায়নি।")
+            val mlRig = PhotoRigAnalyzer.detectFaceRig(photoFile)
+            val key = apiKey.trim()
+            if (key.isBlank()) {
+                return@runCatching existingAsset.copy(
+                    rig = mlRig ?: PhotoRigData(hasFace = false),
+                    analyzedByAi = false
+                )
+            }
+
+            val bmp = decodeScaledBitmap(photoFile, maxDim = 768) ?: error("ছবিটি লোড করা যায়নি।")
+            val b64 = try {
+                bitmapToBase64(bmp, maxDim = 720)
+            } finally {
+                bmp.recycle()
+            }
 
             val discovered = discoverModels(key).getOrNull()
             val candidates = buildList {
@@ -167,56 +178,53 @@ class GeminiClient {
                 addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
             }.distinct()
 
-            val parts = JSONArray()
-            val frameIndexSummary = StringBuilder()
-            sampledFrames.forEachIndexed { idx, (timeMs, bmp) ->
-                val secStr = "%.2f".format(timeMs / 1000.0)
-                frameIndexSummary.appendLine("Frame ${idx + 1}: ${timeMs}ms (${secStr}s)")
-                parts.put(JSONObject().put("text", "Frame ${idx + 1} at ${timeMs}ms (${secStr}s):"))
-                parts.put(
+            val prompt = """
+Analyze this companion photo so the AI companion knows what she looks like / is wearing in this look and can softly animate the body in real time.
+Return ONLY a single valid JSON object (no markdown fences) with these exact fields:
+{
+  "title": "<short 2-5 word title in natural Bengali describing this look, e.g. লাল শাড়িতে রোমান্টিক লুক / ক্যাজুয়াল হুডি লুক>",
+  "outfitSummary": "<1 sentence in Bengali describing dress, color, hair, expression, and pose>",
+  "mood": "neutral" | "happy" | "romantic" | "shy" | "playful" | "cozy" | "sad" | "angry",
+  "triggerKeywords": ["<Bengali keyword>", "<Hindi keyword>", "<English keyword>", ... 5 to 8 keywords],
+  "shoulderY": <normalized 0.0..1.0 vertical coordinate of shoulders>,
+  "torsoBottomY": <normalized 0.0..1.0 vertical coordinate of waist/torso bottom>,
+  "hasLeftHand": <true if left hand/arm is clearly visible, else false>,
+  "leftHandX": <0.0..1.0 normalized X of visible left hand>,
+  "leftHandY": <0.0..1.0 normalized Y of visible left hand>,
+  "hasRightHand": <true if right hand/arm is clearly visible, else false>,
+  "rightHandX": <0.0..1.0 normalized X of visible right hand>,
+  "rightHandY": <0.0..1.0 normalized Y of visible right hand>,
+  "hasVisibleFace": <true ONLY if a clear human/anime face with eyes & lips is visible>,
+  "faceCenterX": <0.0..1.0>,
+  "faceCenterY": <0.0..1.0>,
+  "faceWidth": <0.0..1.0>,
+  "faceHeight": <0.0..1.0>,
+  "leftEyeX": <0.0..1.0>,
+  "leftEyeY": <0.0..1.0>,
+  "rightEyeX": <0.0..1.0>,
+  "rightEyeY": <0.0..1.0>,
+  "noseBottomY": <0.0..1.0>,
+  "mouthCenterX": <0.0..1.0>,
+  "mouthCenterY": <0.0..1.0>,
+  "mouthWidth": <0.0..1.0>,
+  "chinY": <0.0..1.0>
+}
+Rules:
+- All coordinates must be normalized ratios between 0.0 and 1.0 relative to full image width and height.
+- If no clear face is visible (e.g. silhouette, back turned, object only), set "hasVisibleFace": false.
+""".trimIndent()
+
+            val parts = JSONArray().apply {
+                put(
                     JSONObject().apply {
                         put("inline_data", JSONObject().apply {
                             put("mime_type", "image/jpeg")
-                            put("data", bitmapToBase64(bmp, maxDim = 448))
+                            put("data", b64)
                         })
                     }
                 )
-                bmp.recycle()
+                put(JSONObject().put("text", prompt))
             }
-
-            val instructionText = """
-You are analyzing an uploaded MP4 companion character video named "$displayName" (total duration: ${durationMs}ms).
-Below are ${sampledFrames.size} chronological keyframes extracted from the video with their exact timestamps in milliseconds:
-$frameIndexSummary
-
-Your task:
-Identify every distinct behavior/action segment in this video so an AI companion app can play the exact right segment automatically during conversations (no manual sliders!).
-- If the whole video is ONE continuous behavior (e.g. just idle breathing, just talking, just walking, or just dancing), output 1 segment covering 0 to $durationMs.
-- If a 5-15 second video contains MULTIPLE actions/transitions (for example: standing idle 0-2500ms, then waving 2500-5000ms, then smiling shyly 5000-8000ms, then talking 8000-10000ms), split it cleanly into separate segments with accurate `startMs` and `endMs`.
-
-Return ONLY a valid JSON array of 1 to 6 objects (no markdown fences):
-[
-  {
-    "role": "idle" | "talk" | "listen" | "action",
-    "title": "<short 2-5 word title in natural Bengali or English, e.g. হাসিমুখে তাকানো / কথা বলা / হাত নাড়া / নাচা>",
-    "description": "<clear description of posture, facial expression, and movement>",
-    "mood": "neutral" | "happy" | "romantic" | "shy" | "sad" | "angry" | "playful" | "excited",
-    "startMs": <integer >= 0>,
-    "endMs": <integer <= $durationMs>,
-    "isLoop": <true for continuous idle/talk/listen/walk/dance/sit/lie, false for one-time gestures like wave/kiss/jump/turn>,
-    "triggerKeywords": ["<Bengali keyword>", "<Hindi keyword>", "<English keyword>"]
-  }
-]
-
-Role classification guide:
-- "idle": calm standing/sitting/breathing/blinking/looking at camera without obvious lip movement or big action.
-- "talk": visibly speaking, moving lips/jaw naturally as if talking to someone.
-- "listen": attentive listening, nodding gently, tilting head with soft focus.
-- "action": noticeable gesture, emotion, posture shift, dance, wave, shy blush, laugh, walk, sit, lie down, blow kiss, hair fix, etc.
-Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durationMs`.
-""".trimIndent()
-
-            parts.put(JSONObject().put("text", instructionText))
 
             val payload = JSONObject().apply {
                 put("contents", JSONArray().put(
@@ -226,8 +234,8 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
                     }
                 ))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.2)
-                    put("maxOutputTokens", 2048)
+                    put("temperature", 0.15)
+                    put("maxOutputTokens", 1200)
                     put("responseMimeType", "application/json")
                 })
             }
@@ -244,97 +252,138 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
                     client.newCall(request).execute().use { response ->
                         val rawBody = response.body?.string().orEmpty()
                         if (!response.isSuccessful) {
-                            error(extractErrorMessage(rawBody) ?: "Video Analysis Error (${response.code})")
+                            error(extractErrorMessage(rawBody) ?: "Photo Analysis Error (${response.code})")
                         }
-                        val text = extractTextFromCandidate(rawBody)
-                        parseAnalyzedSegments(text, videoId, durationMs)
+                        val rawText = extractTextFromCandidate(rawBody)
+                        parseAnalyzedPhotoJson(rawText, existingAsset, mlRig)
                     }
                 }
-                if (attempt.isSuccess) {
-                    val segs = attempt.getOrThrow()
-                    if (segs.isNotEmpty()) return@runCatching segs
-                }
+                if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
                 lastErr = attempt.exceptionOrNull()
             }
-            throw lastErr ?: IllegalStateException("AI দিয়ে ভিডিও অ্যাকশন বিশ্লেষণ করা যায়নি।")
+            throw lastErr ?: IllegalStateException("AI দিয়ে ছবিটি চেনা যায়নি।")
         }
     }
 
-    private fun extractSampledKeyframes(videoFile: File, durationMs: Long): List<Pair<Long, Bitmap>> {
-        val targetCount = when {
-            durationMs <= 3000L -> 5
-            durationMs <= 7000L -> 9
-            durationMs <= 12000L -> 12
-            else -> 15
-        }
-        val retriever = MediaMetadataRetriever()
-        val frames = mutableListOf<Pair<Long, Bitmap>>()
-        try {
-            retriever.setDataSource(videoFile.absolutePath)
-            val safeDuration = durationMs.coerceAtLeast(500L)
-            for (i in 0 until targetCount) {
-                val ratio = if (targetCount == 1) 0f else i.toFloat() / (targetCount - 1)
-                val timeMs = (ratio * (safeDuration - 120L).coerceAtLeast(0L)).toLong()
-                val timeUs = timeMs * 1000L
-                val bmp = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                    ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                if (bmp != null) {
-                    frames.add(timeMs to bmp)
-                }
-            }
-        } finally {
-            runCatching { retriever.release() }
-        }
-        return frames
-    }
-
-    private fun parseAnalyzedSegments(
+    private fun parseAnalyzedPhotoJson(
         rawText: String,
-        videoId: String,
-        durationMs: Long
-    ): List<VideoActionSegment> {
-        val startIdx = rawText.indexOf('[')
-        val endIdx = rawText.lastIndexOf(']')
+        existingAsset: ImportedPhotoAsset,
+        mlRig: PhotoRigData?
+    ): ImportedPhotoAsset {
+        val startIdx = rawText.indexOf('{')
+        val endIdx = rawText.lastIndexOf('}')
         val cleanJson = if (startIdx >= 0 && endIdx > startIdx) {
             rawText.substring(startIdx, endIdx + 1)
         } else {
             rawText.trim()
         }
-        val arr = JSONArray(cleanJson)
-        val parsed = mutableListOf<VideoActionSegment>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val role = VideoClipRole.fromWire(obj.optString("role", "action"))
-            val rawStart = obj.optLong("startMs", 0L).coerceIn(0L, (durationMs - 500L).coerceAtLeast(0L))
-            val rawEnd = obj.optLong("endMs", durationMs).coerceIn((rawStart + 500L).coerceAtMost(durationMs), durationMs)
-            val title = obj.optString("title", "").trim().ifBlank { role.labelBn }
-            val desc = obj.optString("description", "").trim().ifBlank { title }
-            val mood = obj.optString("mood", "neutral").trim().lowercase().ifBlank { "neutral" }
-            val defaultLoop = role != VideoClipRole.ACTION
-            val isLoop = obj.optBoolean("isLoop", defaultLoop)
-            val kwArr = obj.optJSONArray("triggerKeywords") ?: JSONArray()
-            val keywords = buildList {
-                for (k in 0 until kwArr.length()) {
-                    val word = kwArr.optString(k, "").trim()
-                    if (word.isNotBlank()) add(word)
-                }
+        val obj = JSONObject(cleanJson)
+        val title = obj.optString("title", "").trim().ifBlank { existingAsset.title }
+        val outfitSummary = obj.optString("outfitSummary", "").trim().ifBlank { title }
+        val mood = obj.optString("mood", "neutral").trim().lowercase().ifBlank { "neutral" }
+        val kwArr = obj.optJSONArray("triggerKeywords") ?: JSONArray()
+        val keywords = buildList {
+            for (i in 0 until kwArr.length()) {
+                val w = kwArr.optString(i, "").trim()
+                if (w.isNotBlank()) add(w)
             }
-            parsed.add(
-                VideoActionSegment(
-                    id = "${videoId}_s${i + 1}",
-                    videoId = videoId,
-                    role = role,
-                    title = title,
-                    description = desc,
-                    mood = mood,
-                    startMs = rawStart,
-                    endMs = rawEnd,
-                    isLoop = isLoop,
-                    triggerKeywords = keywords
-                )
-            )
         }
-        return parsed.take(6)
+
+        val shoulderY = obj.optDouble("shoulderY", (mlRig?.shoulderY ?: 0.54f).toDouble()).toFloat().coerceIn(0.10f, 0.85f)
+        val torsoBottomY = obj.optDouble("torsoBottomY", (mlRig?.torsoBottomY ?: 0.88f).toDouble()).toFloat()
+            .coerceIn((shoulderY + 0.08f).coerceAtMost(0.95f), 0.99f)
+
+        val hasLeftHand = obj.optBoolean("hasLeftHand", false)
+        val leftHandX = obj.optDouble("leftHandX", 0.28).toFloat().coerceIn(0.05f, 0.95f)
+        val leftHandY = obj.optDouble("leftHandY", 0.72).toFloat().coerceIn(0.10f, 0.95f)
+        val hasRightHand = obj.optBoolean("hasRightHand", false)
+        val rightHandX = obj.optDouble("rightHandX", 0.72).toFloat().coerceIn(0.05f, 0.95f)
+        val rightHandY = obj.optDouble("rightHandY", 0.72).toFloat().coerceIn(0.10f, 0.95f)
+
+        // Prefer pixel-exact ML Kit facial contours first; only fall back to Vision geometry
+        // if Vision confirms a valid geometric face (eyeY < noseBottomY < mouthCenterY < chinY).
+        val baseRig = if (mlRig != null && mlRig.hasFace) {
+            mlRig
+        } else {
+            buildValidatedVisionFaceRig(obj)
+        }
+
+        val mergedRig = baseRig.copy(
+            shoulderY = shoulderY,
+            torsoBottomY = torsoBottomY,
+            hasLeftHand = hasLeftHand,
+            leftHandX = leftHandX,
+            leftHandY = leftHandY,
+            hasRightHand = hasRightHand,
+            rightHandX = rightHandX,
+            rightHandY = rightHandY
+        )
+
+        return existingAsset.copy(
+            title = title,
+            outfitSummary = outfitSummary,
+            mood = mood,
+            triggerKeywords = keywords,
+            rig = mergedRig,
+            analyzedByAi = true
+        )
+    }
+
+    private fun buildValidatedVisionFaceRig(obj: JSONObject): PhotoRigData {
+        if (!obj.optBoolean("hasVisibleFace", false)) {
+            return PhotoRigData(hasFace = false)
+        }
+        val fCx = obj.optDouble("faceCenterX", -1.0).toFloat()
+        val fCy = obj.optDouble("faceCenterY", -1.0).toFloat()
+        val fW = obj.optDouble("faceWidth", -1.0).toFloat()
+        val fH = obj.optDouble("faceHeight", -1.0).toFloat()
+        val lEx = obj.optDouble("leftEyeX", -1.0).toFloat()
+        val lEy = obj.optDouble("leftEyeY", -1.0).toFloat()
+        val rEx = obj.optDouble("rightEyeX", -1.0).toFloat()
+        val rEy = obj.optDouble("rightEyeY", -1.0).toFloat()
+        val noseY = obj.optDouble("noseBottomY", -1.0).toFloat()
+        val mCx = obj.optDouble("mouthCenterX", -1.0).toFloat()
+        val mCy = obj.optDouble("mouthCenterY", -1.0).toFloat()
+        val mW = obj.optDouble("mouthWidth", -1.0).toFloat()
+        val chinY = obj.optDouble("chinY", -1.0).toFloat()
+
+        val allValid = listOf(fCx, fCy, fW, fH, lEx, lEy, rEx, rEy, noseY, mCx, mCy, mW, chinY)
+            .all { it in 0.02f..0.98f }
+        val avgEyeY = (lEy + rEy) * 0.5f
+        val geometrySane = allValid &&
+            fW >= 0.04f && fH >= 0.05f &&
+            avgEyeY < noseY && noseY < mCy && mCy < chinY
+
+        if (!geometrySane) return PhotoRigData(hasFace = false)
+
+        val eyeRx = (fW * 0.11f).coerceIn(0.008f, 0.06f)
+        val eyeRy = (fH * 0.042f).coerceIn(0.004f, 0.03f)
+        val mouthHalfW = (mW * 0.5f).coerceIn(fW * 0.13f, fW * 0.38f)
+        val lipOffset = (fH * 0.028f).coerceIn(0.004f, 0.025f)
+
+        return PhotoRigData(
+            hasFace = true,
+            faceCenterX = fCx,
+            faceCenterY = fCy,
+            faceWidth = fW,
+            faceHeight = fH,
+            leftEyeX = lEx,
+            leftEyeY = lEy,
+            leftEyeRx = eyeRx,
+            leftEyeRy = eyeRy,
+            rightEyeX = rEx,
+            rightEyeY = rEy,
+            rightEyeRx = eyeRx,
+            rightEyeRy = eyeRy,
+            noseBottomY = noseY,
+            mouthCenterX = mCx,
+            mouthCenterY = mCy,
+            upperLipY = (mCy - lipOffset).coerceAtLeast(noseY + 0.004f),
+            lowerLipY = (mCy + lipOffset).coerceAtMost(chinY - 0.005f),
+            mouthHalfWidth = mouthHalfW,
+            chinY = chinY,
+            isMlKitVerified = false
+        )
     }
 
     suspend fun chatWithMira(
@@ -433,9 +482,9 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
 
             val discovered = discoverModels(key).getOrNull()
             val candidates = buildList {
-                preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
                 discovered?.chatModels?.take(4)?.let { addAll(it) }
-                addAll(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"))
+                preferredModel.takeIf { it.isNotBlank() && it != "auto" }?.let { add(it) }
+                addAll(listOf("gemini-2.5-flash", "gemini-2.0-flash"))
             }.distinct()
 
             val promptText = buildString {
@@ -531,8 +580,6 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
         discovered?.chatModels?.take(4)?.let { list.addAll(it) }
         list.addAll(
             listOf(
-                "gemini-4-hydrogen",
-                "gemini-3.8-flash",
                 "gemini-2.5-flash",
                 "gemini-2.0-flash"
             )
@@ -615,15 +662,11 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
     private fun chatModelRank(id: String): Int {
         val s = id.lowercase()
         return when {
-            s == "gemini-4-hydrogen" -> 1
-            s.startsWith("gemini-4") && !s.contains("carbon") -> 2
-            s.startsWith("gemini-3.8-flash") -> 3
-            s.startsWith("gemini-3.5-flash") -> 4
-            s.startsWith("gemini-3") && s.contains("flash") -> 5
-            s == "gemini-2.5-flash" -> 6
-            s.startsWith("gemini-2.5-flash") -> 7
-            s == "gemini-2.0-flash" -> 8
-            s.contains("flash") -> 9
+            s == "gemini-2.5-flash" -> 1
+            s.startsWith("gemini-2.5-flash") -> 2
+            s == "gemini-2.0-flash" -> 3
+            s.startsWith("gemini-3") && s.contains("flash") -> 4
+            s.contains("flash") -> 5
             s.contains("pro") -> 15
             else -> 25
         }
@@ -632,15 +675,12 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
     private fun liveModelRank(id: String): Int {
         val s = id.lowercase()
         return when {
-            s == "gemini-4-live" -> 1
-            s.startsWith("gemini-4-live") -> 2
-            s.startsWith("gemini-3.8-live") -> 3
-            s.contains("2.5-flash-native-audio") -> 4
-            s.contains("live-2.5-flash") -> 5
-            s.contains("2.0-flash-live") -> 6
-            s.contains("native-audio") -> 7
-            s.contains("live") -> 8
-            s.contains("2.0-flash-exp") -> 9
+            s.contains("2.5-flash-native-audio") -> 1
+            s.contains("live-2.5-flash") -> 2
+            s.contains("2.0-flash-live") -> 3
+            s.contains("native-audio") -> 4
+            s.contains("live") -> 5
+            s.contains("2.0-flash-exp") -> 6
             else -> 20
         }
     }
@@ -667,29 +707,25 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
             }
         }
 
-        val clipRegex = Regex("\\[CLIP:([^\\]]+)]", RegexOption.IGNORE_CASE)
-        val stopRegex = Regex("\\[STOP_ACTION]", RegexOption.IGNORE_CASE)
+        val photoRegex = Regex("\\[PHOTO:([^\\]]+)]", RegexOption.IGNORE_CASE)
         val rememberRegex = Regex("\\[REMEMBER:([^\\]]+)]", RegexOption.IGNORE_CASE)
         val autoRegex = Regex("\\[AUTOMATE:([^\\]]+)]", RegexOption.IGNORE_CASE)
 
-        val clipId = clipRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
-        val stopAction = stopRegex.containsMatchIn(rawText)
+        val photoLookId = photoRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
         val rememberFacts = rememberRegex.findAll(rawText)
             .mapNotNull { it.groupValues.getOrNull(1)?.trim()?.takeIf { f -> f.isNotBlank() } }
             .toList()
         val autoMatch = autoRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
 
         val cleanText = rawText
-            .replace(clipRegex, "")
-            .replace(stopRegex, "")
+            .replace(photoRegex, "")
             .replace(rememberRegex, "")
             .replace(autoRegex, "")
             .trim()
 
         return GeminiChatResult(
             cleanReply = cleanText.ifBlank { "হুম, বলো!" },
-            videoClipId = clipId,
-            stopAction = stopAction,
+            photoLookId = photoLookId,
             rememberFacts = rememberFacts,
             automationGoal = autoMatch?.takeIf { it.isNotBlank() },
             searchSources = sources.distinct().take(4),
@@ -794,8 +830,7 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
                         "gemini-2.5-flash-native-audio-preview-12-2025",
                         "gemini-2.5-flash-native-audio-preview-09-2025",
                         "gemini-live-2.5-flash-native-audio",
-                        "gemini-2.0-flash-live-001",
-                        "gemini-4-live"
+                        "gemini-2.0-flash-live-001"
                     )
                 )
             }.distinct().take(4)
@@ -935,13 +970,32 @@ Make sure every segment has `endMs - startMs >= 500` and stays within `0..$durat
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+    private fun decodeScaledBitmap(file: File, maxDim: Int): Bitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+            var sample = 1
+            while ((opts.outWidth / sample) > maxDim || (opts.outHeight / sample) > maxDim) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            )
+        }.getOrNull()
+    }
+
     private fun bitmapToBase64(bitmap: Bitmap, maxDim: Int = 640): String {
         val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height))
         val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
         val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
         val resized = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, targetW, targetH, true) else bitmap
         val baos = ByteArrayOutputStream()
-        resized.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+        resized.compress(Bitmap.CompressFormat.JPEG, 76, baos)
         if (resized !== bitmap) resized.recycle()
         return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
