@@ -162,13 +162,17 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             override fun onFallbackRequired(reason: String) {
                 viewModelScope.launch {
                     _isContinuousFallbackCall.value = true
-                    _statusBanner.value = null
                     val cfg = config.value
+                    _statusBanner.value = if (cfg.selectedLanguage == MiraLanguage.HINDI) {
+                        "लाइव ऑडियो कनेक्ट नहीं हुआ, बैकअप वॉयस चालू है।"
+                    } else {
+                        "লাইভ অডিও কানেক্ট হয়নি, ব্যাকআপ ভয়েস চালু হয়েছে।"
+                    }
                     val greeting = when (cfg.selectedLanguage) {
                         MiraLanguage.BENGALI -> "হ্যালো জান! কেমন আছো? কথা বলো, আমি শুনছি।"
                         MiraLanguage.HINDI -> "हेलो जान! कैसे हो? बोलो, मैं सुन रही हूँ।"
                     }
-                    speakWithSweetFallback(cfg, greeting) {
+                    speakWithSweetFallback(cfg, greeting, instantLocalTts = true) {
                         if (_isContinuousFallbackCall.value) {
                             startContinuousFallbackTurn()
                         }
@@ -417,21 +421,21 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
             val savedLive = cfg.resolvedLiveModel.takeIf {
                 it.isNotBlank() && !it.contains("2.0-flash", ignoreCase = true)
             }
-            val discovered = if (savedLive == null) {
-                val forceModelRefresh = cfg.resolvedChatModel.contains("2.0-flash", true) ||
+            // Start WebSocket immediately without waiting for an HTTP model-list round trip.
+            if (savedLive == null) {
+                val forceRefresh = cfg.resolvedChatModel.contains("2.0-flash", true) ||
                     cfg.resolvedLiveModel.contains("2.0-flash", true)
-                gemini.discoverModels(cfg.apiKey, forceRefresh = forceModelRefresh).getOrNull()?.also { d ->
-                    repo.saveResolvedModels(
-                        chatModel = d.chatModels.firstOrNull().orEmpty(),
-                        liveModel = d.liveModels.firstOrNull().orEmpty()
-                    )
+                viewModelScope.launch {
+                    gemini.discoverModels(cfg.apiKey, forceRefresh = forceRefresh).getOrNull()?.let { d ->
+                        repo.saveResolvedModels(
+                            chatModel = d.chatModels.firstOrNull().orEmpty(),
+                            liveModel = d.liveModels.firstOrNull().orEmpty()
+                        )
+                    }
                 }
-            } else null
+            }
 
-            val preferredLive = buildList {
-                savedLive?.let { add(it) }
-                discovered?.liveModels?.let { addAll(it) }
-            }.distinct()
+            val preferredLive = listOfNotNull(savedLive)
 
             val systemPrompt = SystemPrompts.buildConversationSystemPrompt(
                 config = cfg,
@@ -599,10 +603,14 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
                 if (shouldSpeak) {
                     val spokenText = sanitizeForSpeech(res.cleanReply)
                     if (spokenText.isNotBlank()) {
-                        speakWithSweetFallback(cfg, spokenText) {
+                        speakWithSweetFallback(
+                            cfg = cfg,
+                            spokenText = spokenText,
+                            instantLocalTts = continueLoopAfterSpeak
+                        ) {
                             if (continueLoopAfterSpeak && _isContinuousFallbackCall.value) {
                                 viewModelScope.launch {
-                                    delay(100)
+                                    delay(60)
                                     startContinuousFallbackTurn()
                                 }
                             }
@@ -944,11 +952,12 @@ class MiraViewModel(application: Application) : AndroidViewModel(application) {
     private fun speakWithSweetFallback(
         cfg: MiraConfig,
         spokenText: String,
+        instantLocalTts: Boolean = false,
         onDone: () -> Unit
     ) {
         viewModelScope.launch {
-            val ttsPcm = if (cfg.apiKey.isNotBlank()) {
-                withTimeoutOrNull(2800L) {
+            val ttsPcm = if (!instantLocalTts && cfg.apiKey.isNotBlank()) {
+                withTimeoutOrNull(1800L) {
                     gemini.synthesizeSweetSpeech(
                         apiKey = cfg.apiKey,
                         text = spokenText,

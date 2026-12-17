@@ -41,5 +41,9 @@ class MiraVoiceLatencyAndConfigTest {
         assertTrue(prompt.contains("রাকিব"))
         assertTrue(prompt.contains("স্বামী"))
         assertTrue(prompt.contains("সবসময় আদর করে কথা বলবে"))
+        assertFalse(prompt.contains("Change in typing style", ignoreCase = true))
+
+        val chatPrompt = SystemPrompts.buildConversationSystemPrompt(cfg, isLiveVoiceCall = false)
+        assertTrue(chatPrompt.contains("Change in typing style", ignoreCase = true))
     }
 }

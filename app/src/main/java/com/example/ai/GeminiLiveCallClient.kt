@@ -157,6 +157,7 @@ class GeminiLiveCallClient(
     private var setupFallbackLevel = 0
     private var useLegacyMediaChunks = false
     private var useLiveThinkingZero = true
+    private var useAlphaEndpoint = false
     private var reconnectCount = 0
     private var sessionGeneration = 0
     private val deadLiveModels = HashSet<String>()
@@ -196,6 +197,7 @@ class GeminiLiveCallClient(
         setupFallbackLevel = 0
         useLegacyMediaChunks = false
         useLiveThinkingZero = true
+        useAlphaEndpoint = false
         reconnectCount = 0
 
         candidateModels = (preferredLiveModels + listOf(
@@ -230,8 +232,9 @@ class GeminiLiveCallClient(
         receivedAnyResponseFromModel = false
         userSpokeSinceSetup = false
 
+        val apiVersion = if (useAlphaEndpoint) "v1alpha" else "v1beta"
         val wsUrl =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$activeApiKey"
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.$apiVersion.GenerativeService.BidiGenerateContent?key=$activeApiKey"
         val request = Request.Builder().url(wsUrl).build()
 
         val oldWs = webSocket
@@ -297,41 +300,48 @@ class GeminiLiveCallClient(
                 setupFallbackLevel = 0
                 useLegacyMediaChunks = false
                 useLiveThinkingZero = true
+                useAlphaEndpoint = false
                 candidateIndex++
             } else {
                 when {
+                    useLiveThinkingZero && !useAlphaEndpoint && !setupCompleted && looksLikeThinkingErr -> {
+                        // Try v1alpha first so thinkingBudget=0 stays active instead of falling back to slow thinking.
+                        useAlphaEndpoint = true
+                    }
                     useLiveThinkingZero && !setupCompleted && looksLikeThinkingErr -> {
                         useLiveThinkingZero = false
+                        useAlphaEndpoint = false
                     }
                     !useLegacyMediaChunks && setupCompleted && looksLikeMediaChunkFormatErr -> {
                         useLegacyMediaChunks = true
                     }
                     setupFallbackLevel < 3 -> {
-                        setupFallbackLevel = if (setupFallbackLevel == 0) 2 else setupFallbackLevel + 1
+                        setupFallbackLevel++
                         useLegacyMediaChunks = false
                     }
                     else -> {
                         setupFallbackLevel = 0
                         useLegacyMediaChunks = false
                         useLiveThinkingZero = true
+                        useAlphaEndpoint = false
                         candidateIndex++
                     }
                 }
             }
             scope.launch {
-                delay(150)
+                delay(120)
                 connectNextCandidate()
             }
         } else if (code != 1000 && reconnectCount < 3) {
             reconnectCount++
             _callStatus.value = LiveCallStatus.RECONNECTING
             scope.launch {
-                delay(450)
+                delay(350)
                 connectNextCandidate()
             }
         } else {
             _callStatus.value = LiveCallStatus.CONNECTED_FALLBACK
-            callbacks.onFallbackRequired("Live socket closed ($code: $reason); switched to continuous voice.")
+            callbacks.onFallbackRequired("Live socket closed ($code: $reason)")
         }
     }
 
@@ -444,8 +454,8 @@ class GeminiLiveCallClient(
 
     private fun sendGreetingTrigger(ws: WebSocket) {
         val greetInstruction = when (activeLanguage) {
-            MiraLanguage.BENGALI -> "(কল এখনই কানেক্ট হয়েছে। এখনই ঠিক ১টি মিষ্টি, ছোট্ট বাক্যে বাংলায় হ্যালো বলো—কোনো ইংরেজি নয়।)"
-            MiraLanguage.HINDI -> "(कॉल अभी कनेक्ट हुई है। अभी ठीक 1 छोटे, प्यारे वाक्य में हिन्दी में हेलो बोलो—कोई अंग्रेज़ी नहीं।)"
+            MiraLanguage.BENGALI -> "(কল কানেক্ট হয়েছে। মাত্র ৩-৫ শব্দে মিষ্টি করে বাংলায় হ্যালো বলো।)"
+            MiraLanguage.HINDI -> "(कॉल कनेक्ट हुई है। बस 3-5 शब्दों में प्यार से हिन्दी में हेलो बोलो।)"
         }
         val greeting = JSONObject().put(
             "clientContent",
@@ -471,7 +481,7 @@ class GeminiLiveCallClient(
     private fun startFirstAudioWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
-            delay(4200)
+            delay(6000)
             if (isActive &&
                 !isEndedByUser &&
                 setupCompleted &&
@@ -665,10 +675,11 @@ class GeminiLiveCallClient(
                 }
             }
 
-            delay(280)
+            delay(100)
             recorder.startRecording()
-            val chunk = ByteArray(3200)
-            val silenceChunk = ByteArray(3200)
+            // 40ms PCM frames (16000Hz * 2 bytes * 0.04s = 1280 bytes) cut VAD turn-end latency vs 100ms chunks.
+            val chunk = ByteArray(1280)
+            val silenceChunk = ByteArray(1280)
 
             while (isActive && !isEndedByUser && setupCompleted) {
                 val read = recorder.read(chunk, 0, chunk.size)
@@ -679,13 +690,12 @@ class GeminiLiveCallClient(
                     }
 
                     val level = computePcmRms(chunk, read)
-                    if (level > 0.06f) {
+                    if (level > 0.045f) {
                         userSpokeSinceSetup = true
                     }
-                    // Gate mild speaker bleed / echo tail during AI playback so VAD never stalls or self-interrupts,
-                    // while keeping threshold low enough for easy barge-in.
+                    // Minimal echo gate only when hardware AEC isn't present so quiet speech ends never get clipped.
                     val hasHwAec = aec != null
-                    val echoThreshold = if (hasHwAec) 0.036f else 0.065f
+                    val echoThreshold = if (hasHwAec) 0.018f else 0.055f
                     val suppressEcho = _isAiSpeaking.value && !currentEarpieceMode && level < echoThreshold
                     val payloadBytes = if (suppressEcho) silenceChunk else chunk
                     _userMicLevel.value = if (suppressEcho) 0f else level
@@ -792,7 +802,7 @@ class GeminiLiveCallClient(
 
                 speakingDecayJob?.cancel()
                 speakingDecayJob = scope.launch {
-                    delay(380)
+                    delay(220)
                     _isAiSpeaking.value = false
                     _aiVoiceLevel.value = 0f
                     isPrebuffering = true
@@ -800,7 +810,7 @@ class GeminiLiveCallClient(
 
                 if (isPrebuffering) {
                     jitterBuffer.write(pcm)
-                    if (jitterBuffer.size() >= 1920) {
+                    if (jitterBuffer.size() >= 960) {
                         val buffered = jitterBuffer.toByteArray()
                         jitterBuffer.reset()
                         isPrebuffering = false
@@ -1026,22 +1036,22 @@ class GeminiLiveCallClient(
                 put("systemInstruction", JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                 })
-                if (setupFallbackLevel == 0) {
+                if (setupFallbackLevel <= 2) {
                     put("realtimeInputConfig", JSONObject().apply {
                         put("automaticActivityDetection", JSONObject().apply {
                             put("disabled", false)
-                            put("startOfSpeechSensitivity", "START_SENSITIVITY_UNSPECIFIED")
+                            put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                             put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                            put("prefixPaddingMs", 140)
-                            put("silenceDurationMs", 420)
+                            put("prefixPaddingMs", 100)
+                            put("silenceDurationMs", 280)
                         })
                     })
                 }
-                if (setupFallbackLevel <= 1) {
+                if (setupFallbackLevel == 0) {
                     put("inputAudioTranscription", JSONObject())
                     put("outputAudioTranscription", JSONObject())
                 }
-                if (setupFallbackLevel <= 2) {
+                if (setupFallbackLevel <= 1) {
                     put("tools", companionBuildToolsJson(includeGoogleSearch = false))
                 }
             }

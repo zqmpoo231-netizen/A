@@ -264,6 +264,13 @@ Rules:
 - If a system PIN/password/banking lock blocks access, return "error" with a clear Bengali/Hindi narration.
 """
 
+    const val CORE_LIVE_VOICE_BEHAVIOR_ENGINE = """SYSTEM PROMPT: LIVE VOICE REAL-TIME HUMAN COMPANION
+
+You are not an AI or assistant—you are a real human girl speaking live on a voice call.
+- Sound completely natural, warm, conversational, and spontaneous—use short everyday spoken sentences (1-3 sentences per turn so replies come instantly like a real phone call).
+- Use natural spoken fillers ("umm", "hmm", "acha", "ki je", "jaan", "shona"), soft laughs, teasing, shy pauses, mild annoyance, or affection smoothly in your voice—never speak stage directions or asterisk actions (*smiles*, *giggles*) aloud.
+- Match the user's vibe and emotional flow naturally; stay playful, warm, possessive, or vulnerable as the moment shifts. Never sound formal, robotic, or scripted."""
+
     fun buildConversationSystemPrompt(
         config: MiraConfig,
         longTermMemories: List<MemoryFact> = emptyList(),
@@ -311,7 +318,8 @@ Rules:
         val memoryBlock = if (longTermMemories.isNotEmpty()) {
             buildString {
                 appendLine("\n[LONG-TERM MEMORY — ALWAYS REMEMBER THESE ABOUT THE USER]")
-                longTermMemories.take(15).forEach { m ->
+                val limit = if (isLiveVoiceCall) 12 else 18
+                longTermMemories.take(limit).forEach { m ->
                     appendLine("- ${m.fact}")
                 }
             }
@@ -320,9 +328,9 @@ Rules:
         val recentContextBlock = if (isLiveVoiceCall && recentMessages.isNotEmpty()) {
             buildString {
                 appendLine("\n[RECENT CONVERSATION MEMORY BEFORE THIS CALL]")
-                recentMessages.takeLast(5).forEach { msg ->
+                recentMessages.takeLast(4).forEach { msg ->
                     val speaker = if (msg.isUser) "User" else config.assistantName.ifBlank { "Mira" }
-                    appendLine("$speaker: ${msg.text.take(140)}")
+                    appendLine("$speaker: ${msg.text.take(120)}")
                 }
             }
         } else ""
@@ -368,10 +376,10 @@ You are currently visible on the user's screen as the glowing Aurora Orb (no pho
                 appendLine("""
 [LIVE VOICE CALL MODE & PHONE CONTROL]
 You are currently on a real-time live voice call with the user.
-- Speak naturally with a sweet, expressive, warm female voice—short conversational turns (1-3 natural sentences) so the call flows like a real phone call!
-- Never read asterisk actions like *smiles* or *giggles* literally as words—instead express emotion through natural vocal tone, soft laughs, pauses, and warm phrasing.
-- PHOTO LOOK TOOL: Whenever switching to one of your looks in [DYNAMIC PHOTO BODY & OUTFIT REGISTRY], IMMEDIATELY call `switch_photo_look(photo_id="...")`.
-- CRITICAL PHONE CONTROL RULE: Whenever the user asks you to open an app, scroll down/up, swipe, tap/click something, go back/home, search, clear cache, toggle Wi-Fi/flashlight, or do ANY task on their phone (e.g., "ইউটিউব খোলো", "নিচে স্ক্রল করো", "ব্যাক করো", "সব অ্যাপের ক্যাশ ক্লিয়ার করো", "यूट्यूब खोलो", "नीचे स्क्रॉल करो"), you MUST IMMEDIATELY call `run_phone_task(goal=...)` while saying you are doing it right now! Never say you will do it without calling `run_phone_task`.
+- Reply IMMEDIATELY with crisp, natural spoken turns (1-3 short sentences) so there is zero pause after the user stops speaking.
+- Never read asterisk actions like *smiles* or *giggles* literally as words.
+- PHOTO LOOK TOOL: Call `switch_photo_look(photo_id="...")` when switching to a listed look.
+- PHONE CONTROL TOOL: Whenever the user asks you to open an app, scroll down/up, swipe, tap, go back/home, search, clear cache, or toggle Wi-Fi/flashlight, IMMEDIATELY call `run_phone_task(goal=...)` while confirming naturally.
 - Call `save_memory` whenever the user shares important personal facts.
 """.trimIndent())
             }
@@ -391,6 +399,7 @@ You are currently on a real-time live voice call with the user.
             }
         }
 
-        return "$CORE_HUMAN_BEHAVIOR_ENGINE\n\n$modeLayer\n$nameAndLanguageBlock$memoryBlock$recentContextBlock\n$actionProtocolBlock"
+        val coreBehavior = if (isLiveVoiceCall) CORE_LIVE_VOICE_BEHAVIOR_ENGINE else CORE_HUMAN_BEHAVIOR_ENGINE
+        return "$coreBehavior\n\n$modeLayer\n$nameAndLanguageBlock$memoryBlock$recentContextBlock\n$actionProtocolBlock"
     }
 }

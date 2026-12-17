@@ -189,10 +189,14 @@ fun LiveStageScreen(
     val minimalStatus = when {
         isLiveCallActive && callStatus == LiveCallStatus.CONNECTING ->
             if (isHindi) "${config.assistantName} कनेक्ट हो रही है..." else "${config.assistantName} কানেক্ট হচ্ছে..."
+        isLiveCallActive && callStatus == LiveCallStatus.RECONNECTING ->
+            if (isHindi) "${config.assistantName} फिर से कनेक्ट हो रही है..." else "${config.assistantName} আবার কানেক্ট হচ্ছে..."
         isLiveCallActive && isMicMuted ->
             if (isHindi) "माइक म्यूट है" else "মাইক মিউট করা"
         isLiveCallActive && isSpeaking ->
             if (isHindi) "${config.assistantName} बोल रही है..." else "${config.assistantName} কথা বলছে..."
+        isLiveCallActive && callStatus == LiveCallStatus.CONNECTED_FALLBACK ->
+            if (isHindi) "${config.assistantName} बैकअप वॉयस पर सुन रही है..." else "${config.assistantName} ব্যাকআপ ভয়েসে শুনছে..."
         isLiveCallActive ->
             if (isHindi) "${config.assistantName} सुन रही है..." else "${config.assistantName} শুনছে..."
         isThinking ->

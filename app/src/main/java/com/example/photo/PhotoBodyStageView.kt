@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -32,8 +33,8 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val MESH_COLS = 52
-private const val MESH_ROWS = 72
+private const val MESH_COLS = 40
+private const val MESH_ROWS = 56
 private const val VERTEX_COUNT = (MESH_COLS + 1) * (MESH_ROWS + 1)
 
 /**
@@ -94,12 +95,15 @@ fun PhotoBodyStageView(
         label = "photo_crossfade"
     )
 
-    // Real-time organic animation clock (~60fps)
+    // Real-time organic animation clock (~60fps) without restarting coroutine on every audio RMS tick
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
+    val latestIsSpeaking by rememberUpdatedState(isSpeaking)
+    val latestSpeechIntensity by rememberUpdatedState(speechIntensity)
     var animTimeSec by remember { mutableFloatStateOf(0f) }
     var smoothedSpeechOpen by remember { mutableFloatStateOf(0f) }
     var blinkAmount by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(reduceMotion, isSpeaking, isListening, speechIntensity) {
+    LaunchedEffect(Unit) {
         var lastNs = 0L
         var nextBlinkAt = 2.6f
         while (isActive) {
@@ -110,12 +114,12 @@ fun PhotoBodyStageView(
                 animTimeSec += dt
 
                 // Natural syllabic speech modulation on top of live audio intensity
-                val targetSpeech = if (isSpeaking) {
+                val targetSpeech = if (latestIsSpeaking) {
                     val syllable = 0.56f +
                         0.26f * sin(animTimeSec * 13.8f) +
                         0.18f * sin(animTimeSec * 22.4f + 0.9f)
-                    val base = speechIntensity.coerceIn(0.28f, 1.0f)
-                    (base * syllable).coerceIn(0f, 1.0f)
+                    val base = latestSpeechIntensity.coerceIn(0.28f, 1.0f)
+                    (base * syllable).coerceIn(0f, 1f)
                 } else {
                     0f
                 }
@@ -123,7 +127,7 @@ fun PhotoBodyStageView(
                 smoothedSpeechOpen += (targetSpeech - smoothedSpeechOpen) * (dt * lerpRate).coerceIn(0f, 1f)
 
                 // Realistic natural eye blink cycle (crisp close + gentle open)
-                if (!reduceMotion && animTimeSec >= nextBlinkAt) {
+                if (!latestReduceMotion && animTimeSec >= nextBlinkAt) {
                     val elapsed = animTimeSec - nextBlinkAt
                     val blinkDur = 0.24f
                     if (elapsed <= blinkDur) {
@@ -134,7 +138,7 @@ fun PhotoBodyStageView(
                         val isDouble = ((nextBlinkAt * 10f).toInt() % 5 == 0)
                         nextBlinkAt = animTimeSec + if (isDouble) 0.35f else (2.9f + (sin(animTimeSec * 3.1f) + 1f) * 1.1f)
                     }
-                } else if (reduceMotion) {
+                } else if (latestReduceMotion) {
                     blinkAmount = 0f
                 }
             }
